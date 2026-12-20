@@ -8,6 +8,8 @@
 
 ## Install
 
+`rbxtest` is a standalone CLI binary and does not require VS Code. Rokit and Cargo install the CLI only; the VS Code extension below is optional.
+
 ### Rokit
 
 ```toml
@@ -28,6 +30,8 @@ cargo install --path .
 ```
 
 ### VS Code Extension
+
+The extension is installed separately from the CLI. Once installed, it automatically finds the Rokit or Cargo `rbxtest` binary and adds play buttons in the Testing sidebar, green/red inline coverage highlights in open `.luau` files, Problems panel errors, and a status bar menu.
 
 Install the `rbxtest` CLI first (via Rokit or Cargo), then download `rbxtest-vscode-<version>.vsix` from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases):
 
