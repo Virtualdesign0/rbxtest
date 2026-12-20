@@ -10,14 +10,14 @@ The extension requires a trusted workspace before running `rbxtest` and only res
 
 ## Prerequisites
 
-Install the `rbxtest` CLI first via Rokit (`rbxtest = "Virtualdesign0/rbxtest@0.1.0"`) or Cargo (`cargo install --git https://github.com/Virtualdesign0/rbxtest`).
+Install the `rbxtest` CLI first via the prebuilt binary from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases), Rokit (`rbxtest = "Virtualdesign0/rbxtest@0.1.1"`), or Cargo (`cargo install --git https://github.com/Virtualdesign0/rbxtest`).
 
 ## Install from VSIX (Recommended)
 
 Download `rbxtest-vscode-<version>.vsix` from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases), then install it from the terminal:
 
 ```bash
-code --install-extension rbxtest-vscode-0.1.0.vsix
+code --install-extension rbxtest-vscode-0.1.1.vsix
 ```
 
 Or in VS Code, press `Cmd+Shift+P` (macOS) / `Ctrl+Shift+P` (Windows/Linux), run `Extensions: Install from VSIX...`, and select the downloaded `.vsix` file.

@@ -1,6 +1,6 @@
 [package]
 name = "rbxtest"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Headless test runner for Roblox Luau with virtual time, coverage, and benchmarks"
 repository = "https://github.com/Virtualdesign0/rbxtest"

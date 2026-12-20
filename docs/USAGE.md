@@ -330,6 +330,8 @@ Tools exposed over stdio JSON-RPC 2.0:
 
 MCP requests are confined to the server root, reject `timeout_ms: 0` and `max_memory_mb: 0`, and cap stdin lines at 4 MiB.
 
+For workflows without MCP, run `rbxtest --ai` to print compact Markdown failure diagnostics with `file:line`, code frames, diffs, exact rerun commands, and separated `[SANDBOX]` markers ready to paste into or read from AI coding agents.
+
 For the VS Code extension, see [`editors/vscode/README.md`](../editors/vscode/README.md).
 
 ## 10. CLI Reference

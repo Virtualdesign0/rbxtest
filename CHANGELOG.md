@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- Direct execution on `.rbxl`, `.rbxlx`, `.rbxm`, and `.rbxmx` files without Rojo or script folders on disk, discovering `*.spec`, `*TestServer`, and `*.bench` `ModuleScript`s inside the DOM with `script` bound so `require(script.Parent.Module)` works unchanged.
+- Single-file `-w` watch mode for Roblox Studio `Ctrl+S` saves.
+- VS Code `.vsix` packaging wired into GitHub Releases (`rbxtest-vscode-0.1.1.vsix`).
+- Updated `assets/demo.svg` terminal capture and simplified prebuilt binary and Studio-only install documentation.
+
 ## 0.1.0
 
 - Headless Rust + Luau 748 test runner using isolated `mlua` 0.12 worker VMs and Rayon parallelism.

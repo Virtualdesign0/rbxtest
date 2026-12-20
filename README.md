@@ -8,13 +8,27 @@
 
 ## Install
 
-`rbxtest` is a standalone CLI binary and does not require VS Code. Rokit and Cargo install the CLI only; the VS Code extension below is optional.
+`rbxtest` is a standalone CLI binary and does not require VS Code, Rust, or Rokit. The VS Code extension below is optional.
+
+### Prebuilt Binary (No Rust or Rokit Needed)
+
+Download the zip archive for your platform from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases) (for example `rbxtest-0.1.1-windows-x86_64.zip` on Windows or `rbxtest-0.1.1-macos-aarch64.zip` on Apple Silicon macOS) and extract `rbxtest.exe` or `rbxtest`.
+
+You can run it directly against a saved Roblox Studio place file:
+
+```bash
+# Windows (PowerShell)
+.\rbxtest.exe mygame.rbxl -w
+
+# macOS / Linux
+./rbxtest mygame.rbxl -w
+```
 
 ### Rokit
 
 ```toml
 [tools]
-rbxtest = "Virtualdesign0/rbxtest@0.1.0"
+rbxtest = "Virtualdesign0/rbxtest@0.1.1"
 ```
 
 ### Cargo
@@ -33,10 +47,10 @@ cargo install --path .
 
 The extension is installed separately from the CLI. Once installed, it automatically finds the Rokit or Cargo `rbxtest` binary and adds play buttons in the Testing sidebar, green/red inline coverage highlights in open `.luau` files, Problems panel errors, and a status bar menu.
 
-Install the `rbxtest` CLI first (via Rokit or Cargo), then download `rbxtest-vscode-<version>.vsix` from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases):
+Install the `rbxtest` CLI first (via prebuilt binary, Rokit, or Cargo), then download `rbxtest-vscode-<version>.vsix` from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases):
 
 ```bash
-code --install-extension rbxtest-vscode-0.1.0.vsix
+code --install-extension rbxtest-vscode-0.1.1.vsix
 ```
 
 You can also open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) and pick `Extensions: Install from VSIX...`. See [`editors/vscode/README.md`](editors/vscode/README.md) for installing from a local clone on macOS, Linux, or Windows.
@@ -250,9 +264,11 @@ rbxtest bench --compare bench-baseline.json --threshold 15
 
 `rbxtest mutate` flips Luau operators (`>`/`>=`, `==`/`~=`, `+`/`-`, `and`/`or`, `true`/`false`) in memory across parallel Rayon workers without editing files on disk, then reports surviving mutants and your mutation score.
 
-### MCP server
+### AI coding agents (MCP and --ai)
 
-`rbxtest mcp` speaks Model Context Protocol (`2024-11-05`) over stdio JSON-RPC 2.0 and exposes `list_tests`, `run_tests`, `get_coverage`, and `run_benchmarks`. It works with MCP clients such as Claude Code, Cursor, or Windsurf.
+`rbxtest` works directly with AI coding agents such as Claude Code, Cursor, and Windsurf on both Rojo folder projects and `.rbxl`/`.rbxlx` files.
+
+`rbxtest mcp` speaks Model Context Protocol (`2024-11-05`) over stdio JSON-RPC 2.0 and exposes `list_tests`, `run_tests`, `get_coverage`, and `run_benchmarks`.
 
 ```json
 {
@@ -264,6 +280,8 @@ rbxtest bench --compare bench-baseline.json --threshold 15
   }
 }
 ```
+
+`rbxtest --ai` prints compact Markdown failure diagnostics with `file:line`, code frames, diffs, exact rerun commands, and separated `[SANDBOX]` markers so agents do not scrape ANSI output or rewrite game code for Studio-only APIs. You can also copy the `--ai` report with `c` in `rbxtest ui` or via the VS Code extension's `rbxtest: Copy AI Diagnostic Report` command.
 
 ### Sandboxing and safety
 
