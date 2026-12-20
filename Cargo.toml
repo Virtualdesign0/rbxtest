@@ -13,7 +13,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.28"
 mlua = { version = "0.12", features = ["luau", "serialize"] }
-notify = "8"
+notify = "9"
 owo-colors = "4"
 ratatui = "0.29"
 rayon = "1"
