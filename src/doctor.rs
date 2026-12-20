@@ -1,7 +1,10 @@
 use crate::bench::discover_bench_files;
 use crate::cli::{CompletionsArgs, DoctorArgs, ShellKind};
 use crate::config::{RbxtestConfig, load_luaurc_aliases, load_pesde_aliases};
-use crate::project::discover_project_file;
+use crate::project::{
+    discover_dom_bench_modules, discover_dom_cmdr_modules, discover_dom_spec_modules,
+    discover_project_file, is_dom_file, load_project_tree,
+};
 use crate::runner::{discover_cmdr_test_files, discover_spec_files};
 use anyhow::{Context, Result};
 use owo_colors::OwoColorize;
@@ -133,16 +136,28 @@ pub fn execute_doctor(args: &DoctorArgs) -> Result<bool> {
     let specs = discover_spec_files(&root);
     let cmdr = discover_cmdr_test_files(&root);
     let benches = discover_bench_files(&root);
-    let total_suites = specs.len() + cmdr.len();
+    let (dom_specs, dom_cmdr, dom_benches) =
+        match discover_project_file(&root, config.project.as_deref()) {
+            Some(pf) if is_dom_file(&pf) => match load_project_tree(&pf, &root) {
+                Ok(tree) => (
+                    discover_dom_spec_modules(&tree).len(),
+                    discover_dom_cmdr_modules(&tree).len(),
+                    discover_dom_bench_modules(&tree).len(),
+                ),
+                Err(_) => (0, 0, 0),
+            },
+            _ => (0, 0, 0),
+        };
+    let spec_total = specs.len() + dom_specs;
+    let cmdr_total = cmdr.len() + dom_cmdr;
+    let bench_total = benches.len() + dom_benches;
+    let total_suites = spec_total + cmdr_total;
     if total_suites > 0 {
         checks.push(CheckItem {
             name: "Discovered Suites".to_string(),
             status: "ok",
             detail: format!(
-                "{} *.spec.luau · {} Cmdr *TestServer.luau · {} *.bench.luau",
-                specs.len(),
-                cmdr.len(),
-                benches.len()
+                "{spec_total} spec(s) · {cmdr_total} Cmdr TestServer · {bench_total} bench(es)"
             ),
             hint: None,
         });

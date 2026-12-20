@@ -208,6 +208,10 @@ impl RunArgs {
                     || raw.contains('\\')
                     || raw.ends_with(".luau")
                     || raw.ends_with(".lua")
+                    || raw.ends_with(".rbxl")
+                    || raw.ends_with(".rbxlx")
+                    || raw.ends_with(".rbxm")
+                    || raw.ends_with(".rbxmx")
                 {
                     (candidate, self.filter.clone())
                 } else {
@@ -315,6 +319,10 @@ impl BenchArgs {
                     || raw.contains('\\')
                     || raw.ends_with(".luau")
                     || raw.ends_with(".lua")
+                    || raw.ends_with(".rbxl")
+                    || raw.ends_with(".rbxlx")
+                    || raw.ends_with(".rbxm")
+                    || raw.ends_with(".rbxmx")
                 {
                     (candidate, self.filter.clone())
                 } else {

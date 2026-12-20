@@ -38,6 +38,19 @@ Notes:
 - `server_bootstrap` selects the `ServerLoader` script executed before `*TestServer.luau` Cmdr suites.
 - `cloud.api_key_env` must start with `ROBLOX_` and use only uppercase letters, digits, and underscores.
 
+### Running directly on `.rbxl` / `.rbxlx` / `.rbxm` / `.rbxmx` (no Rojo or folders)
+
+If your game lives only in Roblox Studio, you can pass the saved place or model file directly to `rbxtest`:
+
+```bash
+rbxtest mygame.rbxl
+rbxtest mygame.rbxl -w
+rbxtest mygame.rbxl --coverage --html report.html
+rbxtest bench mygame.rbxl
+```
+
+Inside Studio, name test modules `<Name>.spec`, Cmdr suites `<Name>TestServer`, and benchmarks `<Name>.bench` (all as `ModuleScript`s). `script` is bound to the matching `ModuleScript` instance inside the DOM, so standard `require(script.Parent.Shop)` works without changing your code. With `-w`, `rbxtest` watches only that file in its parent directory and re-runs whenever Studio saves over it with `Ctrl+S`.
+
 ## 2. Writing Tests (`*.spec.luau`)
 
 Each spec file runs in its own isolated Luau VM with `lua.sandbox(true)`.

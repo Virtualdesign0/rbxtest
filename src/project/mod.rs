@@ -217,6 +217,119 @@ pub fn load_project_tree(project_path: &Path, workspace_root: &Path) -> Result<V
     .with_context(|| format!("Failed to load project from {}", project_path.display()))
 }
 
+pub fn is_dom_file(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("rbxl" | "rbxlx" | "rbxm" | "rbxmx")
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct DomScriptEntry {
+    pub source_path: String,
+    pub name: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DomCmdrEntry {
+    pub path: String,
+    pub def_path: Option<String>,
+    pub name: String,
+}
+
+fn is_vendor_node_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Packages"
+            | "DevPackages"
+            | "ServerPackages"
+            | "roblox_packages"
+            | "roblox_server_packages"
+            | "luau_packages"
+            | "lune_packages"
+            | "node_modules"
+    )
+}
+
+pub fn discover_dom_spec_modules(root: &VirtualNode) -> Vec<DomScriptEntry> {
+    let mut out = Vec::new();
+    collect_dom_script_modules(root, ".spec", &mut out);
+    out.sort_by(|a, b| a.source_path.cmp(&b.source_path));
+    out
+}
+
+pub fn discover_dom_bench_modules(root: &VirtualNode) -> Vec<DomScriptEntry> {
+    let mut out = Vec::new();
+    collect_dom_script_modules(root, ".bench", &mut out);
+    out.sort_by(|a, b| a.source_path.cmp(&b.source_path));
+    out
+}
+
+fn collect_dom_script_modules(node: &VirtualNode, suffix: &str, out: &mut Vec<DomScriptEntry>) {
+    if is_vendor_node_name(&node.name) {
+        return;
+    }
+    if node.class_name == "ModuleScript"
+        && node.name.ends_with(suffix)
+        && let (Some(source_path), Some(source)) = (&node.source_path, &node.source)
+        && source_path.contains("::")
+    {
+        out.push(DomScriptEntry {
+            source_path: source_path.clone(),
+            name: node.name.clone(),
+            source: source.clone(),
+        });
+    }
+    for child in &node.children {
+        collect_dom_script_modules(child, suffix, out);
+    }
+}
+
+pub fn discover_dom_cmdr_modules(root: &VirtualNode) -> Vec<DomCmdrEntry> {
+    let mut out = Vec::new();
+    collect_dom_cmdr_modules(root, &mut out);
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+fn collect_dom_cmdr_modules(node: &VirtualNode, out: &mut Vec<DomCmdrEntry>) {
+    if is_vendor_node_name(&node.name) {
+        return;
+    }
+    for child in &node.children {
+        if child.class_name == "ModuleScript"
+            && child.name.ends_with("TestServer")
+            && let Some(source_path) = &child.source_path
+            && source_path.contains("::")
+        {
+            let stem = child.name.strip_suffix("Server").unwrap_or(&child.name);
+            let def_path = node
+                .children
+                .iter()
+                .find(|sibling| {
+                    sibling.class_name == "ModuleScript"
+                        && sibling.name == stem
+                        && sibling
+                            .source_path
+                            .as_deref()
+                            .map(|p| p.contains("::"))
+                            .unwrap_or(false)
+                })
+                .and_then(|sibling| sibling.source_path.clone());
+            out.push(DomCmdrEntry {
+                path: source_path.clone(),
+                def_path,
+                name: stem.to_string(),
+            });
+        }
+        collect_dom_cmdr_modules(child, out);
+    }
+}
+
 pub fn strip_windows_verbatim(raw: &str) -> &str {
     raw.strip_prefix("\\\\?\\")
         .or_else(|| raw.strip_prefix("//?/"))

@@ -196,10 +196,10 @@ pub fn execute_spec_file_with_overrides(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn execute_spec_file_full(
+pub fn execute_spec_source_full(
     workspace_root: &Path,
-    spec_path: &Path,
     spec_rel_path: &str,
+    spec_source: &str,
     default_project: Option<&VirtualNode>,
     luaurc_aliases: &BTreeMap<String, String>,
     coverage_excludes: &[String],
@@ -213,25 +213,10 @@ pub fn execute_spec_file_full(
     limits: VmLimits,
 ) -> SpecExecution {
     let started = Instant::now();
-    let spec_source = match fs::read_to_string(spec_path) {
-        Ok(s) => s,
-        Err(err) => {
-            return SpecExecution {
-                result: SpecFileResult {
-                    path: spec_rel_path.to_string(),
-                    duration_ms: started.elapsed().as_secs_f64() * 1000.0,
-                    cases: Vec::new(),
-                    file_error: Some(format!("Failed to read spec file: {err}")),
-                },
-                coverage: CoverageReport::default(),
-            };
-        }
-    };
-
     match run_in_isolated_vm(
         workspace_root,
         spec_rel_path,
-        &spec_source,
+        spec_source,
         default_project,
         luaurc_aliases,
         coverage_excludes,
@@ -264,6 +249,57 @@ pub fn execute_spec_file_full(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_spec_file_full(
+    workspace_root: &Path,
+    spec_path: &Path,
+    spec_rel_path: &str,
+    default_project: Option<&VirtualNode>,
+    luaurc_aliases: &BTreeMap<String, String>,
+    coverage_excludes: &[String],
+    filter: Option<&str>,
+    coverage_enabled: bool,
+    bail: bool,
+    quiet_print: bool,
+    update_snapshots: bool,
+    source_overrides: Option<&BTreeMap<String, String>>,
+    shuffle_seed: Option<u32>,
+    limits: VmLimits,
+) -> SpecExecution {
+    let started = Instant::now();
+    let spec_source = match fs::read_to_string(spec_path) {
+        Ok(s) => s,
+        Err(err) => {
+            return SpecExecution {
+                result: SpecFileResult {
+                    path: spec_rel_path.to_string(),
+                    duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    cases: Vec::new(),
+                    file_error: Some(format!("Failed to read spec file: {err}")),
+                },
+                coverage: CoverageReport::default(),
+            };
+        }
+    };
+
+    execute_spec_source_full(
+        workspace_root,
+        spec_rel_path,
+        &spec_source,
+        default_project,
+        luaurc_aliases,
+        coverage_excludes,
+        filter,
+        coverage_enabled,
+        bail,
+        quiet_print,
+        update_snapshots,
+        source_overrides,
+        shuffle_seed,
+        limits,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1030,10 +1066,10 @@ pub struct BenchFileExecution {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn execute_bench_file(
+pub fn execute_bench_source(
     workspace_root: &Path,
-    bench_path: &Path,
     bench_rel_path: &str,
+    bench_source: &str,
     default_project: Option<&VirtualNode>,
     luaurc_aliases: &BTreeMap<String, String>,
     filter: Option<&str>,
@@ -1042,21 +1078,10 @@ pub fn execute_bench_file(
     limits: VmLimits,
 ) -> BenchFileExecution {
     let started = Instant::now();
-    let bench_source = match fs::read_to_string(bench_path) {
-        Ok(s) => s,
-        Err(err) => {
-            return BenchFileExecution {
-                path: bench_rel_path.to_string(),
-                file_error: Some(format!("Failed to read bench file: {err}")),
-                benchmarks: Vec::new(),
-            };
-        }
-    };
-
     match run_bench_in_vm(
         workspace_root,
         bench_rel_path,
-        &bench_source,
+        bench_source,
         default_project,
         luaurc_aliases,
         filter,
@@ -1072,6 +1097,42 @@ pub fn execute_bench_file(
             benchmarks: Vec::new(),
         },
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_bench_file(
+    workspace_root: &Path,
+    bench_path: &Path,
+    bench_rel_path: &str,
+    default_project: Option<&VirtualNode>,
+    luaurc_aliases: &BTreeMap<String, String>,
+    filter: Option<&str>,
+    target_time_ms: u64,
+    fixed_iterations: Option<usize>,
+    limits: VmLimits,
+) -> BenchFileExecution {
+    let bench_source = match fs::read_to_string(bench_path) {
+        Ok(s) => s,
+        Err(err) => {
+            return BenchFileExecution {
+                path: bench_rel_path.to_string(),
+                file_error: Some(format!("Failed to read bench file: {err}")),
+                benchmarks: Vec::new(),
+            };
+        }
+    };
+
+    execute_bench_source(
+        workspace_root,
+        bench_rel_path,
+        &bench_source,
+        default_project,
+        luaurc_aliases,
+        filter,
+        target_time_ms,
+        fixed_iterations,
+        limits,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1229,6 +1290,19 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 }
 
 fn snapshot_file_for(workspace_root: &Path, spec_rel: &str) -> anyhow::Result<PathBuf> {
+    if let Some((dom_part, inner_part)) = spec_rel.split_once("::") {
+        let dom_full = crate::project::confine_new_path(workspace_root, Path::new(dom_part))?;
+        let parent = dom_full.parent().unwrap_or(workspace_root);
+        let safe_inner = inner_part.replace("..", "_").replace(['/', '\\', ':'], "_");
+        let dom_name = dom_full
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("place");
+        let snap_candidate = parent
+            .join("__snapshots__")
+            .join(format!("{dom_name}__{safe_inner}.snap"));
+        return crate::project::confine_new_path(workspace_root, &snap_candidate);
+    }
     let spec_full = crate::project::confine_new_path(workspace_root, Path::new(spec_rel))?;
     let parent = spec_full.parent().unwrap_or(workspace_root);
     let fname = spec_full

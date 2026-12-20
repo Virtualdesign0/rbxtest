@@ -109,6 +109,22 @@ ServerScriptService = "src/server"
 
 See [`docs/USAGE.md`](docs/USAGE.md) for the full usage guide, matchers, sandbox API, benchmarks, mutation testing, MCP, and Open Cloud options.
 
+### Roblox Studio without Rojo or folders
+
+If your game lives only in Roblox Studio (no Rojo, no VS Code, no script folders):
+
+1. Inside Studio, add a `ModuleScript` named `Shop.spec` next to your module (for example inside `ServerStorage`) and use normal `require(script.Parent.Shop)`.
+2. Save the place with `File -> Save to File As...` as `mygame.rbxl` or `mygame.rbxlx`.
+3. Run tests directly on that file:
+
+```bash
+rbxtest mygame.rbxl                  # run all *.spec and *TestServer ModuleScripts inside the place
+rbxtest mygame.rbxl -w               # re-run automatically every time you press Ctrl+S in Studio
+rbxtest bench mygame.rbxl            # run *.bench ModuleScripts inside the place
+```
+
+This also works on exported `.rbxm` and `.rbxmx` model files.
+
 ## Usage
 
 ```bash

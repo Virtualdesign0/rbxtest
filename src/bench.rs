@@ -1,10 +1,13 @@
 use crate::cli::BenchArgs;
 use crate::config::{RbxtestConfig, load_luaurc_aliases};
 use crate::project::{
-    build_tree_from_roots, discover_project_file, load_project_tree, relative_posix_path,
+    DomScriptEntry, build_tree_from_roots, discover_dom_bench_modules, discover_project_file,
+    is_dom_file, load_project_tree, relative_posix_path,
 };
 use crate::reporter::format_duration;
-use crate::runtime::vm::{BenchCaseResult, BenchFileExecution, VmLimits, execute_bench_file};
+use crate::runtime::vm::{
+    BenchCaseResult, BenchFileExecution, VmLimits, execute_bench_file, execute_bench_source,
+};
 use anyhow::{Context, Result};
 use owo_colors::OwoColorize;
 use serde::{Deserialize, Serialize};
@@ -20,28 +23,60 @@ pub struct BenchReport {
     pub total_duration_ms: f64,
 }
 
+enum BenchTarget {
+    Disk(PathBuf),
+    Dom(DomScriptEntry),
+}
+
 pub fn execute_bench(args: &BenchArgs) -> Result<bool> {
     let started = Instant::now();
     let (target_path, effective_filter) = args.resolve_target();
     let workspace_root = fs::canonicalize(&target_path)
         .with_context(|| format!("Target path does not exist: {}", target_path.display()))?;
 
-    let (scan_root, single_file) = if workspace_root.is_file() {
-        (find_project_root(&workspace_root), Some(workspace_root))
+    let (scan_root, single_file, target_dom_file) = if workspace_root.is_file() {
+        if is_dom_file(&workspace_root) {
+            (
+                workspace_root
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .to_path_buf(),
+                None,
+                Some(workspace_root),
+            )
+        } else {
+            (
+                find_project_root(&workspace_root),
+                Some(workspace_root),
+                None,
+            )
+        }
     } else {
-        (workspace_root, None)
+        (workspace_root, None, None)
     };
+    let target_is_dom = target_dom_file.is_some();
 
-    let config = RbxtestConfig::load(&scan_root)?;
+    let config = if target_is_dom {
+        RbxtestConfig::default()
+    } else {
+        RbxtestConfig::load(&scan_root)?
+    };
     let limits = VmLimits::from_sources(None, config.timeout_ms, None, config.max_memory_mb);
-    let luaurc_aliases = load_luaurc_aliases(&scan_root);
-    let explicit_project = args.project.as_deref().or(config.project.as_deref());
+    let luaurc_aliases = if target_is_dom {
+        std::collections::BTreeMap::new()
+    } else {
+        load_luaurc_aliases(&scan_root)
+    };
+    let explicit_project = target_dom_file
+        .as_deref()
+        .or(args.project.as_deref())
+        .or(config.project.as_deref());
     let project_file = discover_project_file(&scan_root, explicit_project);
     let mut default_tree = match &project_file {
         Some(p) => Some(load_project_tree(p, &scan_root)?),
         None => None,
     };
-    if !config.roots.is_empty() {
+    if !target_is_dom && !config.roots.is_empty() {
         let roots_tree = build_tree_from_roots(&config.roots, &scan_root)?;
         match &mut default_tree {
             Some(existing) => existing.merge_from(roots_tree),
@@ -49,9 +84,29 @@ pub fn execute_bench(args: &BenchArgs) -> Result<bool> {
         }
     }
 
-    let bench_files = match single_file {
-        Some(f) => vec![f],
-        None => discover_bench_files(&scan_root),
+    let bench_files: Vec<BenchTarget> = match single_file {
+        Some(f) => vec![BenchTarget::Disk(f)],
+        None if target_is_dom => default_tree
+            .as_ref()
+            .map(discover_dom_bench_modules)
+            .unwrap_or_default()
+            .into_iter()
+            .map(BenchTarget::Dom)
+            .collect(),
+        None => {
+            let mut list: Vec<BenchTarget> = discover_bench_files(&scan_root)
+                .into_iter()
+                .map(BenchTarget::Disk)
+                .collect();
+            if let Some(tree) = &default_tree {
+                list.extend(
+                    discover_dom_bench_modules(tree)
+                        .into_iter()
+                        .map(BenchTarget::Dom),
+                );
+            }
+            list
+        }
     };
 
     if bench_files.is_empty() {
@@ -97,19 +152,34 @@ pub fn execute_bench(args: &BenchArgs) -> Result<bool> {
     let mut all_benches = Vec::new();
     let mut any_error = false;
 
-    for bf in &bench_files {
-        let rel = relative_posix_path(bf, &scan_root);
-        let exec = execute_bench_file(
-            &scan_root,
-            bf,
-            &rel,
-            default_tree.as_ref(),
-            &luaurc_aliases,
-            effective_filter.as_deref(),
-            args.time_ms,
-            args.iterations,
-            limits,
-        );
+    for target in &bench_files {
+        let exec = match target {
+            BenchTarget::Disk(bf) => {
+                let rel = relative_posix_path(bf, &scan_root);
+                execute_bench_file(
+                    &scan_root,
+                    bf,
+                    &rel,
+                    default_tree.as_ref(),
+                    &luaurc_aliases,
+                    effective_filter.as_deref(),
+                    args.time_ms,
+                    args.iterations,
+                    limits,
+                )
+            }
+            BenchTarget::Dom(entry) => execute_bench_source(
+                &scan_root,
+                &entry.source_path,
+                &entry.source,
+                default_tree.as_ref(),
+                &luaurc_aliases,
+                effective_filter.as_deref(),
+                args.time_ms,
+                args.iterations,
+                limits,
+            ),
+        };
         if exec.file_error.is_some() {
             any_error = true;
         }

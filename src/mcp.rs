@@ -3,12 +3,14 @@ use crate::cli::McpArgs;
 use crate::config::{RbxtestConfig, load_luaurc_aliases};
 use crate::diagnose::format_ai_report;
 use crate::project::{
-    build_tree_from_roots, discover_project_file, load_project_tree, relative_posix_path,
+    build_tree_from_roots, discover_dom_bench_modules, discover_dom_cmdr_modules,
+    discover_dom_spec_modules, discover_project_file, is_dom_file, load_project_tree,
+    relative_posix_path,
 };
 use crate::runner::{
     SuiteOptions, discover_cmdr_test_files, discover_spec_files, run_suite, run_suite_with_options,
 };
-use crate::runtime::vm::{VmLimits, execute_bench_file};
+use crate::runtime::vm::{VmLimits, execute_bench_file, execute_bench_source};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::fs;
@@ -272,19 +274,46 @@ fn dispatch_tool(name: &str, args: &Value, default_root: &Path) -> Value {
 }
 
 fn tool_list_tests(args: &Value, default_root: &Path) -> Result<String> {
-    let root = resolve_confined_arg_path(args, default_root)?;
-    let specs: Vec<String> = discover_spec_files(&root)
-        .iter()
-        .map(|p| relative_posix_path(p, &root))
-        .collect();
-    let cmdr: Vec<String> = discover_cmdr_test_files(&root)
-        .into_iter()
-        .map(|e| e.path)
-        .collect();
-    let benches: Vec<String> = discover_bench_files(&root)
-        .iter()
-        .map(|p| relative_posix_path(p, &root))
-        .collect();
+    let target = resolve_confined_arg_path(args, default_root)?;
+    let (root, mut specs, mut cmdr, mut benches, project_tree) =
+        if target.is_file() && is_dom_file(&target) {
+            let parent = target.parent().unwrap_or(default_root).to_path_buf();
+            let tree = load_project_tree(&target, &parent)?;
+            (parent, Vec::new(), Vec::new(), Vec::new(), Some(tree))
+        } else {
+            let config = RbxtestConfig::load(&target)?;
+            let pf = discover_project_file(&target, config.project.as_deref());
+            let tree = match &pf {
+                Some(p) => Some(load_project_tree(p, &target)?),
+                None => None,
+            };
+            let specs: Vec<String> = discover_spec_files(&target)
+                .iter()
+                .map(|p| relative_posix_path(p, &target))
+                .collect();
+            let cmdr: Vec<String> = discover_cmdr_test_files(&target)
+                .into_iter()
+                .map(|e| e.path)
+                .collect();
+            let benches: Vec<String> = discover_bench_files(&target)
+                .iter()
+                .map(|p| relative_posix_path(p, &target))
+                .collect();
+            (target, specs, cmdr, benches, tree)
+        };
+    if let Some(tree) = &project_tree {
+        specs.extend(
+            discover_dom_spec_modules(tree)
+                .into_iter()
+                .map(|e| e.source_path),
+        );
+        cmdr.extend(discover_dom_cmdr_modules(tree).into_iter().map(|e| e.path));
+        benches.extend(
+            discover_dom_bench_modules(tree)
+                .into_iter()
+                .map(|e| e.source_path),
+        );
+    }
 
     let payload = json!({
         "root": root.display().to_string(),
@@ -413,26 +442,43 @@ fn tool_get_coverage(args: &Value, default_root: &Path) -> Result<String> {
 
 fn tool_run_benchmarks(args: &Value, default_root: &Path) -> Result<String> {
     let canonical = resolve_confined_arg_path(args, default_root)?;
+    let target_is_dom = canonical.is_file() && is_dom_file(&canonical);
     let (scan_root, files) = if canonical.is_file() {
         let root = canonical
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| default_root.to_path_buf());
-        (root, vec![canonical])
+        if target_is_dom {
+            (root, Vec::new())
+        } else {
+            (root, vec![canonical.clone()])
+        }
     } else {
         let list = discover_bench_files(&canonical);
-        (canonical, list)
+        (canonical.clone(), list)
     };
 
-    let config = RbxtestConfig::load(&scan_root)?;
+    let config = if target_is_dom {
+        RbxtestConfig::default()
+    } else {
+        RbxtestConfig::load(&scan_root)?
+    };
     let limits = VmLimits::from_sources(None, config.timeout_ms, None, config.max_memory_mb);
-    let aliases = load_luaurc_aliases(&scan_root);
-    let project_file = discover_project_file(&scan_root, config.project.as_deref());
+    let aliases = if target_is_dom {
+        std::collections::BTreeMap::new()
+    } else {
+        load_luaurc_aliases(&scan_root)
+    };
+    let project_file = if target_is_dom {
+        Some(canonical)
+    } else {
+        discover_project_file(&scan_root, config.project.as_deref())
+    };
     let mut tree = match &project_file {
         Some(p) => Some(load_project_tree(p, &scan_root)?),
         None => None,
     };
-    if !config.roots.is_empty() {
+    if !target_is_dom && !config.roots.is_empty() {
         let roots_tree = build_tree_from_roots(&config.roots, &scan_root)?;
         match &mut tree {
             Some(existing) => existing.merge_from(roots_tree),
@@ -466,6 +512,22 @@ fn tool_run_benchmarks(args: &Value, default_root: &Path) -> Result<String> {
             limits,
         );
         all.extend(exec.benchmarks);
+    }
+    if let Some(t) = &tree {
+        for entry in discover_dom_bench_modules(t) {
+            let exec = execute_bench_source(
+                &scan_root,
+                &entry.source_path,
+                &entry.source,
+                tree.as_ref(),
+                &aliases,
+                filter,
+                time_ms,
+                iterations,
+                limits,
+            );
+            all.extend(exec.benchmarks);
+        }
     }
 
     Ok(serde_json::to_string_pretty(&json!({

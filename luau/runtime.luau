@@ -670,8 +670,8 @@ local function createSandboxEnv(tree)
 		shared = {},
 	}, { __index = rootGlobals })
 
-	function env:require(target, callerPath)
-		return requireTarget(target, callerPath)
+	function env:require(target, callerPath, callerScript)
+		return requireTarget(target, callerPath, callerScript)
 	end
 
 	function env:RunScript(target)
@@ -956,6 +956,22 @@ end
 
 installDefaultEnv(createSandboxEnv(defaultTree))
 
+local function findInstanceBySourcePath(root, targetPath)
+	local st = rawget(root, "_state")
+	if st and st.sourcePath == targetPath then
+		return root
+	end
+	if st and st.children then
+		for i = 1, #st.children do
+			local found = findInstanceBySourcePath(st.children[i], targetPath)
+			if found then
+				return found
+			end
+		end
+	end
+	return nil
+end
+
 local controller = {}
 
 function controller.runSpec(specPath, specSource, filter, bail, updateSnapshots, isCi, shuffleSeed)
@@ -965,8 +981,10 @@ function controller.runSpec(specPath, specSource, filter, bail, updateSnapshots,
 		isCi = isCi == true,
 	})
 	local api = testRunner.api
+	local specScript = findInstanceBySourcePath(activeDefaultEnv.game, specPath)
 
 	local specEnv = setmetatable({
+		script = specScript,
 		describe = api.describe,
 		test = api.test,
 		it = api.it,
@@ -980,7 +998,7 @@ function controller.runSpec(specPath, specSource, filter, bail, updateSnapshots,
 		sandbox = sandboxApi,
 		typeof = rbxTypeof,
 		require = function(target)
-			return activeDefaultEnv:require(target, specPath)
+			return activeDefaultEnv:require(target, specPath, specScript)
 		end,
 	}, {
 		__index = function(_, key)
@@ -1042,13 +1060,15 @@ function controller.runBench(benchPath, benchSource, filter, targetTimeMs, fixed
 		})
 	end
 
+	local benchScript = findInstanceBySourcePath(activeDefaultEnv.game, benchPath)
 	local benchEnv = setmetatable({
+		script = benchScript,
 		describe = registerDescribe,
 		bench = registerBench,
 		sandbox = sandboxApi,
 		typeof = rbxTypeof,
 		require = function(target)
-			return activeDefaultEnv:require(target, benchPath)
+			return activeDefaultEnv:require(target, benchPath, benchScript)
 		end,
 	}, {
 		__index = function(_, key)
@@ -1201,22 +1221,6 @@ function controller.runBench(benchPath, benchSource, filter, targetTimeMs, fixed
 		fileError = nil,
 		benchmarks = results,
 	}
-end
-
-local function findInstanceBySourcePath(root, targetPath)
-	local st = rawget(root, "_state")
-	if st and st.sourcePath == targetPath then
-		return root
-	end
-	if st and st.children then
-		for i = 1, #st.children do
-			local found = findInstanceBySourcePath(st.children[i], targetPath)
-			if found then
-				return found
-			end
-		end
-	end
-	return nil
 end
 
 local function findBootstrapScript(env, explicitPath)

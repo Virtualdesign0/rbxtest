@@ -181,7 +181,15 @@ fn diagnose_file_error(
         code_frame,
         diff_lines: Vec::new(),
         hint,
-        rerun_cmd: format!("rbxtest run {}", shell_quote(&file.path)),
+        rerun_cmd: format!(
+            "rbxtest run {}",
+            shell_quote(
+                file.path
+                    .split_once("::")
+                    .map(|(d, _)| d)
+                    .unwrap_or(&file.path)
+            )
+        ),
     }
 }
 
@@ -359,10 +367,17 @@ fn locate_failure(
     test_name: &str,
     err: &str,
 ) -> (Option<String>, Option<usize>) {
+    let spec_dom_prefix = spec_path.split_once("::").map(|(d, _)| d);
     for line in err.lines() {
         if let Some((path_part, line_no)) = parse_lua_file_line(line) {
             if path_part.starts_with("rbxtest/") {
                 continue;
+            }
+            if let Some(dom_prefix) = spec_dom_prefix
+                && let Some((err_dom, _)) = path_part.split_once("::")
+                && err_dom == dom_prefix
+            {
+                return (Some(path_part), Some(line_no));
             }
             let normalized = normalize_rel_path(workspace_root, &path_part);
             if let Ok(safe) =
@@ -376,6 +391,10 @@ fn locate_failure(
                 );
             }
         }
+    }
+
+    if spec_dom_prefix.is_some() {
+        return (Some(spec_path.to_string()), None);
     }
 
     if !test_name.is_empty()
@@ -419,7 +438,12 @@ pub fn parse_lua_file_line(line: &str) -> Option<(String, usize)> {
                 let next_ch = after.as_bytes().get(digits_end).copied();
                 let valid_delim = matches!(next_ch, Some(b':' | b' ') | None);
                 if valid_delim
-                    && (before.ends_with(".luau") || before.ends_with(".lua"))
+                    && (before.ends_with(".luau")
+                        || before.ends_with(".lua")
+                        || before.contains(".rbxl::")
+                        || before.contains(".rbxlx::")
+                        || before.contains(".rbxm::")
+                        || before.contains(".rbxmx::"))
                     && let Ok(ln) = after[..digits_end].parse::<usize>()
                 {
                     let clean = before
@@ -635,12 +659,19 @@ fn write_diag_markdown(out: &mut String, idx: usize, d: &FailureDiagnostic) {
 }
 
 fn build_rerun_cmd(file_path: &str, test_name: &str) -> String {
-    if file_path.ends_with("TestServer.luau") || file_path.ends_with("TestServer.lua") {
-        format!("rbxtest run {}", shell_quote(file_path))
+    let target = file_path
+        .split_once("::")
+        .map(|(dom_file, _)| dom_file)
+        .unwrap_or(file_path);
+    if file_path.ends_with("TestServer.luau")
+        || file_path.ends_with("TestServer.lua")
+        || file_path.ends_with("TestServer")
+    {
+        format!("rbxtest run {}", shell_quote(target))
     } else {
         format!(
             "rbxtest run {} --filter {}",
-            shell_quote(file_path),
+            shell_quote(target),
             shell_quote(test_name)
         )
     }

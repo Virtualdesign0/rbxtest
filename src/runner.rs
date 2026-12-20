@@ -4,7 +4,8 @@ use crate::config::{CloudConfig, RbxtestConfig, load_luaurc_aliases};
 use crate::coverage::{CoverageReport, lcov, report as coverage_report};
 use crate::diagnose::{collect_diagnostics, format_ai_report};
 use crate::project::{
-    build_tree_from_roots, discover_project_file, load_project_tree, relative_posix_path,
+    DomScriptEntry, build_tree_from_roots, discover_dom_cmdr_modules, discover_dom_spec_modules,
+    discover_project_file, is_dom_file, load_project_tree, relative_posix_path,
 };
 use crate::reporter::{
     FlakyCaseReport, FlakySummary, RunSummary, TestStatus, print_github_annotations,
@@ -12,7 +13,7 @@ use crate::reporter::{
 };
 use crate::runtime::vm::{
     CmdrTestEntry, SpecExecution, VmLimits, clear_progress_line, execute_cmdr_batch_with_seed,
-    execute_spec_file_full, write_progress_line,
+    execute_spec_file_full, execute_spec_source_full, write_progress_line,
 };
 use anyhow::{Context, Result};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -43,7 +44,13 @@ fn generate_run_seed() -> u64 {
     splitmix64(nanos ^ pid.rotate_left(17))
 }
 
-fn shuffle_paths(items: &mut [PathBuf], seed: u64) {
+#[derive(Debug, Clone)]
+enum SpecTarget {
+    Disk(PathBuf),
+    Dom(DomScriptEntry),
+}
+
+fn shuffle_targets(items: &mut [SpecTarget], seed: u64) {
     let mut state = seed;
     let len = items.len();
     for i in (1..len).rev() {
@@ -118,31 +125,51 @@ pub fn run_suite_with_options(path: &Path, opts: &SuiteOptions) -> Result<Execut
     let workspace_root = fs::canonicalize(path)
         .with_context(|| format!("Target path does not exist: {}", path.display()))?;
 
-    let (scan_root, single_spec) = if workspace_root.is_file() {
-        let root = find_project_root_for_file(&workspace_root);
-        (root, Some(workspace_root.clone()))
+    let (scan_root, single_spec, target_dom_file) = if workspace_root.is_file() {
+        if is_dom_file(&workspace_root) {
+            let root = workspace_root
+                .parent()
+                .unwrap_or(Path::new("."))
+                .to_path_buf();
+            (root, None, Some(workspace_root.clone()))
+        } else {
+            let root = find_project_root_for_file(&workspace_root);
+            (root, Some(workspace_root.clone()), None)
+        }
     } else {
-        (workspace_root.clone(), None)
+        (workspace_root.clone(), None, None)
     };
+    let target_is_dom = target_dom_file.is_some();
 
-    let config = RbxtestConfig::load(&scan_root)?;
+    let config = if target_is_dom {
+        crate::config::RbxtestConfig::default()
+    } else {
+        RbxtestConfig::load(&scan_root)?
+    };
     let limits = VmLimits::from_sources(
         opts.timeout_override,
         config.timeout_ms,
         opts.max_memory_mb_override,
         config.max_memory_mb,
     );
-    let luaurc_aliases = load_luaurc_aliases(&scan_root);
+    let luaurc_aliases = if target_is_dom {
+        BTreeMap::new()
+    } else {
+        load_luaurc_aliases(&scan_root)
+    };
     let coverage_excludes = config.effective_coverage_excludes(opts.include_packages);
 
-    let explicit_project = opts.project.as_deref().or(config.project.as_deref());
+    let explicit_project = target_dom_file
+        .as_deref()
+        .or(opts.project.as_deref())
+        .or(config.project.as_deref());
     let project_file = discover_project_file(&scan_root, explicit_project);
     let mut default_tree = match &project_file {
         Some(p) => Some(load_project_tree(p, &scan_root)?),
         None => None,
     };
 
-    if !config.roots.is_empty() {
+    if !target_is_dom && !config.roots.is_empty() {
         let roots_tree = build_tree_from_roots(&config.roots, &scan_root)?;
         match &mut default_tree {
             Some(existing) => existing.merge_from(roots_tree),
@@ -160,20 +187,60 @@ pub fn run_suite_with_options(path: &Path, opts: &SuiteOptions) -> Result<Execut
 
     let collect_coverage = opts.collect_coverage || config.min_coverage.is_some();
 
-    let (base_specs, cmdr_tests) = match single_spec {
-        Some(p) => {
-            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if is_cmdr_test_server_filename(fname) {
-                (Vec::new(), vec![make_cmdr_entry(&p, &scan_root)])
-            } else {
-                (vec![p], Vec::new())
+    let (base_specs, cmdr_tests) =
+        match single_spec {
+            Some(p) => {
+                let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if is_cmdr_test_server_filename(fname) {
+                    (Vec::new(), vec![make_cmdr_entry(&p, &scan_root)])
+                } else {
+                    (vec![SpecTarget::Disk(p)], Vec::new())
+                }
             }
-        }
-        None => (
-            discover_spec_files(&scan_root),
-            discover_cmdr_test_files(&scan_root),
-        ),
-    };
+            None if target_is_dom => {
+                let dom_specs = default_tree
+                    .as_ref()
+                    .map(discover_dom_spec_modules)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(SpecTarget::Dom)
+                    .collect();
+                let dom_cmdr = default_tree
+                    .as_ref()
+                    .map(discover_dom_cmdr_modules)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|e| CmdrTestEntry {
+                        path: e.path,
+                        def_path: e.def_path,
+                        name: e.name,
+                    })
+                    .collect();
+                (dom_specs, dom_cmdr)
+            }
+            None => {
+                let mut specs: Vec<SpecTarget> = discover_spec_files(&scan_root)
+                    .into_iter()
+                    .map(SpecTarget::Disk)
+                    .collect();
+                let mut cmdr = discover_cmdr_test_files(&scan_root);
+                if let Some(tree) = &default_tree {
+                    specs.extend(
+                        discover_dom_spec_modules(tree)
+                            .into_iter()
+                            .map(SpecTarget::Dom),
+                    );
+                    cmdr.extend(discover_dom_cmdr_modules(tree).into_iter().map(|e| {
+                        CmdrTestEntry {
+                            path: e.path,
+                            def_path: e.def_path,
+                            name: e.name,
+                        }
+                    }));
+                }
+                (specs, cmdr)
+            }
+        };
 
     let repeats = opts.repeat.clamp(1, 1000);
     let use_shuffle = opts.shuffle || opts.seed.is_some();
@@ -221,7 +288,7 @@ pub fn run_suite_with_options(path: &Path, opts: &SuiteOptions) -> Result<Execut
         let iter_seed_u64 = base_seed.map(|s| splitmix64(s.wrapping_add(iter_idx as u64)));
         let iter_seed_u32 = iter_seed_u64.map(|s| (s & 0xFFFF_FFFF) as u32);
         if let Some(s) = iter_seed_u64 {
-            shuffle_paths(&mut specs, s);
+            shuffle_targets(&mut specs, s);
         }
 
         let done_counter = AtomicUsize::new(0);
@@ -233,24 +300,49 @@ pub fn run_suite_with_options(path: &Path, opts: &SuiteOptions) -> Result<Execut
         let execute_all = || -> Vec<SpecExecution> {
             specs
                 .par_iter()
-                .map(|spec_path| {
-                    let rel = relative_posix_path(spec_path, &scan_root);
-                    let exec = execute_spec_file_full(
-                        &scan_root,
-                        spec_path,
-                        &rel,
-                        default_tree.as_ref(),
-                        &luaurc_aliases,
-                        &coverage_excludes,
-                        opts.filter.as_deref(),
-                        collect_coverage,
-                        opts.bail,
-                        opts.quiet_print,
-                        opts.update_snapshots,
-                        None,
-                        iter_seed_u32,
-                        limits,
-                    );
+                .map(|spec_target| {
+                    let (rel, exec) = match spec_target {
+                        SpecTarget::Disk(spec_path) => {
+                            let rel = relative_posix_path(spec_path, &scan_root);
+                            let exec = execute_spec_file_full(
+                                &scan_root,
+                                spec_path,
+                                &rel,
+                                default_tree.as_ref(),
+                                &luaurc_aliases,
+                                &coverage_excludes,
+                                opts.filter.as_deref(),
+                                collect_coverage,
+                                opts.bail,
+                                opts.quiet_print,
+                                opts.update_snapshots,
+                                None,
+                                iter_seed_u32,
+                                limits,
+                            );
+                            (rel, exec)
+                        }
+                        SpecTarget::Dom(entry) => {
+                            let rel = entry.source_path.clone();
+                            let exec = execute_spec_source_full(
+                                &scan_root,
+                                &rel,
+                                &entry.source,
+                                default_tree.as_ref(),
+                                &luaurc_aliases,
+                                &coverage_excludes,
+                                opts.filter.as_deref(),
+                                collect_coverage,
+                                opts.bail,
+                                opts.quiet_print,
+                                opts.update_snapshots,
+                                None,
+                                iter_seed_u32,
+                                limits,
+                            );
+                            (rel, exec)
+                        }
+                    };
                     if opts.show_progress && iter_idx == 0 {
                         let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
                         let p = pass_counter.fetch_add(exec.result.passed(), Ordering::Relaxed)
@@ -460,7 +552,7 @@ fn run_once(args: &RunArgs) -> Result<bool> {
             );
             println!(
                 "   {}",
-                "Searched for: *.spec.luau, *.spec.lua, *TestServer.luau".dimmed()
+                "Searched for: *.spec.luau, *.spec.lua, *TestServer.luau, and *.spec/*TestServer ModuleScripts inside .rbxl/.rbxlx/.rbxm/.rbxmx".dimmed()
             );
             println!(
                 "   {} {}",
@@ -606,7 +698,7 @@ fn run_watch_loop(args: &RunArgs) -> Result<()> {
     println!(
         "\n{}",
         format!(
-            "Watching {} for .luau/.lua/.json changes (Ctrl+C to stop)...",
+            "Watching {} for changes (Ctrl+C to stop)...",
             watch_root.display()
         )
         .cyan()
@@ -616,7 +708,19 @@ fn run_watch_loop(args: &RunArgs) -> Result<()> {
     let mut watcher = notify::recommended_watcher(move |res| {
         let _ = tx.send(res);
     })?;
-    watcher.watch(&watch_root, RecursiveMode::Recursive)?;
+    let watch_single_file = watch_root.is_file();
+    let watch_dir = if watch_single_file {
+        watch_root.parent().unwrap_or(Path::new(".")).to_path_buf()
+    } else {
+        watch_root.clone()
+    };
+    let watch_mode = if watch_single_file {
+        RecursiveMode::NonRecursive
+    } else {
+        RecursiveMode::Recursive
+    };
+    let target_file_name = watch_root.file_name().map(std::ffi::OsStr::to_os_string);
+    watcher.watch(&watch_dir, watch_mode)?;
 
     loop {
         let event = match rx.recv() {
@@ -625,7 +729,16 @@ fn run_watch_loop(args: &RunArgs) -> Result<()> {
             Err(_) => break,
         };
 
-        if !is_relevant_change(&event) {
+        let matched = if watch_single_file {
+            is_relevant_change(&event)
+                && event
+                    .paths
+                    .iter()
+                    .any(|p| p.file_name() == target_file_name.as_deref())
+        } else {
+            is_relevant_change(&event)
+        };
+        if !matched {
             continue;
         }
 

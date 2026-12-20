@@ -368,3 +368,156 @@ end)
     );
     assert_eq!(rel, "src/Shop.luau");
 }
+
+#[test]
+fn direct_rbxlx_place_runs_in_dom_specs_coverage_and_html_without_disk_specs() {
+    let dir = fresh_temp("direct_rbxlx_specs");
+    let rbxlx = r#"<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" version="4">
+	<Item class="ServerStorage" referent="RBX0">
+		<Properties><string name="Name">ServerStorage</string></Properties>
+		<Item class="ModuleScript" referent="RBX1">
+			<Properties>
+				<string name="Name">Shop</string>
+				<string name="Source">return { Buy = function(coins, price) return coins - price end }</string>
+			</Properties>
+		</Item>
+		<Item class="ModuleScript" referent="RBX2">
+			<Properties>
+				<string name="Name">Shop.spec</string>
+				<string name="Source"><![CDATA[
+local Shop = require(script.Parent.Shop)
+describe("Shop in rbxlx", function()
+	test("subtracts price using script.Parent require", function()
+		expect(Shop.Buy(100, 35)).toBe(65)
+	end)
+end)
+]]></string>
+			</Properties>
+		</Item>
+	</Item>
+</roblox>"#;
+    let place_path = dir.join("place.rbxlx");
+    fs::write(&place_path, rbxlx).unwrap();
+    let html = dir.join("report.html");
+
+    let out = Command::new(bin_path())
+        .arg(&place_path)
+        .args(["--coverage", "--html", html.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["passed"], 1);
+    assert_eq!(json["failed"], 0);
+    assert!(json["coverage"]["files"]["place.rbxlx::ServerStorage/Shop"].is_object());
+    assert!(html.is_file());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn direct_rbxmx_model_runs_in_dom_spec_and_bench_and_formats_rerun_cmd() {
+    let dir = fresh_temp("direct_rbxmx_model");
+    let rbxmx = r#"<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" version="4">
+	<Item class="Folder" referent="RBX0">
+		<Properties><string name="Name">Kit</string></Properties>
+		<Item class="ModuleScript" referent="RBX1">
+			<Properties>
+				<string name="Name">Math</string>
+				<string name="Source">return { Add = function(a, b) return a + b end }</string>
+			</Properties>
+		</Item>
+		<Item class="ModuleScript" referent="RBX2">
+			<Properties>
+				<string name="Name">Math.spec</string>
+				<string name="Source"><![CDATA[
+local Math = require(script.Parent.Math)
+describe("Math", function()
+	test("adds numbers", function()
+		expect(Math.Add(2, 5)).toBe(7)
+	end)
+end)
+]]></string>
+			</Properties>
+		</Item>
+		<Item class="ModuleScript" referent="RBX3">
+			<Properties>
+				<string name="Name">Math.bench</string>
+				<string name="Source"><![CDATA[
+local Math = require(script.Parent.Math)
+describe("Math bench", function()
+	bench("add", function()
+		Math.Add(2, 5)
+	end)
+end)
+]]></string>
+			</Properties>
+		</Item>
+	</Item>
+</roblox>"#;
+    let model_path = dir.join("kit.rbxmx");
+    fs::write(&model_path, rbxmx).unwrap();
+
+    let test_out = Command::new(bin_path()).arg(&model_path).output().unwrap();
+    assert!(
+        test_out.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&test_out.stdout),
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+
+    let bench_out = Command::new(bin_path())
+        .args([
+            "bench",
+            model_path.to_str().unwrap(),
+            "--iterations",
+            "10",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bench_out.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&bench_out.stdout),
+        String::from_utf8_lossy(&bench_out.stderr)
+    );
+    let bench_json: Value = serde_json::from_slice(&bench_out.stdout).unwrap();
+    assert_eq!(bench_json["benchmarks"].as_array().unwrap().len(), 1);
+
+    let fail_rbxmx = r#"<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" version="4">
+	<Item class="ModuleScript" referent="RBX0">
+		<Properties>
+			<string name="Name">Bad.spec</string>
+			<string name="Source"><![CDATA[
+describe("Bad", function()
+	test("fails clearly", function()
+		expect(1).toBe(2)
+	end)
+end)
+]]></string>
+		</Properties>
+	</Item>
+</roblox>"#;
+    let fail_path = dir.join("failing.rbxmx");
+    fs::write(&fail_path, fail_rbxmx).unwrap();
+    let fail_out = Command::new(bin_path())
+        .arg(&fail_path)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(!fail_out.status.success());
+    let fail_json: Value = serde_json::from_slice(&fail_out.stdout).unwrap();
+    let rerun = fail_json["diagnostics"][0]["rerun_cmd"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        rerun.contains("failing.rbxmx --filter"),
+        "unexpected rerun_cmd={rerun}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
