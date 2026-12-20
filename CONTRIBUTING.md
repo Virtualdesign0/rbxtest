@@ -27,6 +27,6 @@ node --check editors/vscode/extension.js
 
 ## Releasing
 
-1. Bump `version` in `Cargo.toml` and update `CHANGELOG.md`.
+1. Bump `version` in `Cargo.toml` and `editors/vscode/package.json`, and update `CHANGELOG.md`.
 2. Confirm `cargo test --locked` passes.
 3. Push a version tag (`git tag v0.1.0 && git push origin main --tags`). `.github/workflows/release.yml` builds and uploads Rokit-compatible zip archives and `SHA256SUMS.txt` for all 5 targets.

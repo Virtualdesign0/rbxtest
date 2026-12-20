@@ -40,6 +40,9 @@ jobs:
         with:
           node-version: "20"
       - run: node --check editors/vscode/extension.js
+      - name: Verify VSIX packaging
+        working-directory: editors/vscode
+        run: npx --yes @vscode/vsce package --no-dependencies --out /tmp/rbxtest-vscode.vsix
 
   test:
     name: Test (${{ matrix.os }})

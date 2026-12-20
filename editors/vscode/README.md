@@ -8,10 +8,34 @@ A zero-dependency VS Code extension for running `rbxtest` from the editor:
 
 The extension requires a trusted workspace before running `rbxtest` and only resolves the binary from `~/.rokit/bin`, `~/.cargo/bin`, `PATH`, or the machine-scoped `rbxtest.binaryPath` setting.
 
-## Local Install
+## Prerequisites
+
+Install the `rbxtest` CLI first via Rokit (`rbxtest = "Virtualdesign0/rbxtest@0.1.0"`) or Cargo (`cargo install --git https://github.com/Virtualdesign0/rbxtest`).
+
+## Install from VSIX (Recommended)
+
+Download `rbxtest-vscode-<version>.vsix` from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases), then install it from the terminal:
 
 ```bash
-ln -s "$(pwd)/editors/vscode" "$HOME/.vscode/extensions/rbxtest-vscode"
+code --install-extension rbxtest-vscode-0.1.0.vsix
 ```
 
-Reload VS Code afterward, or open `editors/vscode` and press `F5` to run an Extension Development Host.
+Or in VS Code, press `Cmd+Shift+P` (macOS) / `Ctrl+Shift+P` (Windows/Linux), run `Extensions: Install from VSIX...`, and select the downloaded `.vsix` file.
+
+## Install from Source
+
+### macOS / Linux
+
+```bash
+git clone https://github.com/Virtualdesign0/rbxtest
+ln -s "$(pwd)/rbxtest/editors/vscode" "$HOME/.vscode/extensions/rbxtest-vscode"
+```
+
+### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/Virtualdesign0/rbxtest
+Copy-Item -Recurse .\rbxtest\editors\vscode "$env:USERPROFILE\.vscode\extensions\rbxtest-vscode"
+```
+
+Reload VS Code afterward, or open `editors/vscode` and press `F5` to launch an Extension Development Host.

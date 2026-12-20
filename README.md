@@ -27,6 +27,16 @@ Or from a local checkout:
 cargo install --path .
 ```
 
+### VS Code Extension
+
+Install the `rbxtest` CLI first (via Rokit or Cargo), then download `rbxtest-vscode-<version>.vsix` from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases):
+
+```bash
+code --install-extension rbxtest-vscode-0.1.0.vsix
+```
+
+You can also open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) and pick `Extensions: Install from VSIX...`. See [`editors/vscode/README.md`](editors/vscode/README.md) for installing from a local clone on macOS, Linux, or Windows.
+
 ## Getting Started
 
 ### 1. Initialize a project
