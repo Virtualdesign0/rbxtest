@@ -1,0 +1,37 @@
+[package]
+name = "rbxtest"
+version = "0.1.0"
+edition = "2024"
+description = "Headless test runner for Roblox Luau with virtual time, coverage, and benchmarks"
+repository = "https://github.com/Virtualdesign0/rbxtest"
+license = "MIT"
+keywords = ["roblox", "luau", "testing", "coverage", "sandbox"]
+categories = ["development-tools::testing", "command-line-utilities"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+mlua = { version = "0.12", features = ["luau", "serialize"] }
+notify = "8"
+owo-colors = "4"
+ratatui = "0.29"
+rayon = "1"
+rbx_binary = "3"
+rbx_dom_weak = "4"
+rbx_xml = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+walkdir = "2"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

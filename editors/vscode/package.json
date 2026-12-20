@@ -1,0 +1,92 @@
+{
+  "name": "rbxtest-vscode",
+  "displayName": "rbxtest",
+  "description": "Test Explorer, inline Luau coverage highlights, and TUI launcher for rbxtest.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Virtualdesign0/rbxtest.git"
+  },
+  "version": "0.1.0",
+  "publisher": "rbxtest",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Executing Luau tests and external binaries requires a trusted workspace."
+    }
+  },
+  "categories": [
+    "Testing",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "roblox",
+    "luau",
+    "testing",
+    "coverage",
+    "rbxtest"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/*.spec.luau",
+    "workspaceContains:**/*.spec.lua",
+    "workspaceContains:**/*TestServer.luau",
+    "workspaceContains:**/*TestServer.lua",
+    "workspaceContains:default.project.json",
+    "workspaceContains:rbxtest.toml"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "rbxtest.menu",
+        "title": "rbxtest: Quick Menu"
+      },
+      {
+        "command": "rbxtest.runAll",
+        "title": "rbxtest: Run All Tests & Coverage"
+      },
+      {
+        "command": "rbxtest.openUi",
+        "title": "rbxtest: Open Interactive TUI"
+      },
+      {
+        "command": "rbxtest.copyAiReport",
+        "title": "rbxtest: Copy AI Diagnostic Report"
+      },
+      {
+        "command": "rbxtest.toggleCoverage",
+        "title": "rbxtest: Toggle Inline Coverage Highlights"
+      },
+      {
+        "command": "rbxtest.clearCoverage",
+        "title": "rbxtest: Clear Coverage Highlights"
+      }
+    ],
+    "configuration": {
+      "title": "rbxtest",
+      "properties": {
+        "rbxtest.binaryPath": {
+          "type": "string",
+          "default": "rbxtest",
+          "scope": "machine",
+          "restricted": true,
+          "description": "Path to the rbxtest binary (auto-discovers ~/.cargo/bin/rbxtest and ~/.rokit/bin/rbxtest if left as 'rbxtest')."
+        },
+        "rbxtest.showInlineCoverage": {
+          "type": "boolean",
+          "default": true,
+          "description": "Highlight covered (green) and uncovered (red) lines directly inside open Luau editors."
+        },
+        "rbxtest.runOnSave": {
+          "type": "boolean",
+          "default": false,
+          "restricted": true,
+          "description": "Automatically re-run rbxtest whenever a .luau or .lua file is saved."
+        }
+      }
+    }
+  }
+}

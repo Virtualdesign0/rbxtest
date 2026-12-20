@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.asset_os }}-${{ matrix.asset_arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset_os: macos
+            asset_arch: aarch64
+            bin: rbxtest
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset_os: macos
+            asset_arch: x86_64
+            bin: rbxtest
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset_os: linux
+            asset_arch: x86_64
+            bin: rbxtest
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset_os: linux
+            asset_arch: aarch64
+            bin: rbxtest
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset_os: windows
+            asset_arch: x86_64
+            bin: rbxtest.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package Rokit-compatible zip (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ARCHIVE="rbxtest-${VERSION}-${{ matrix.asset_os }}-${{ matrix.asset_arch }}.zip"
+          mkdir -p dist
+          zip -j "dist/${ARCHIVE}" "target/${{ matrix.target }}/release/${{ matrix.bin }}"
+      - name: Package Rokit-compatible zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $archive = "rbxtest-$version-${{ matrix.asset_os }}-${{ matrix.asset_arch }}.zip"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}" -DestinationPath "dist/$archive"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.asset_os }}-${{ matrix.asset_arch }}
+          path: dist/*.zip
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256 checksums
+        working-directory: artifacts
+        run: sha256sum *.zip > SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/*.zip
+            artifacts/SHA256SUMS.txt

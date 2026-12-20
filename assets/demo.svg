@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 430" width="880" height="430" role="img" aria-label="rbxtest terminal demo showing tests, coverage, benchmarks, and MCP mode">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#11161f"/>
+    </linearGradient>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 12px; fill: #8b949e; font-weight: 600; }
+      .dim { fill: #6e7681; }
+      .fg { fill: #e6edf3; }
+      .cyan { fill: #58d1eb; font-weight: 700; }
+      .green { fill: #3fb950; font-weight: 700; }
+      .yellow { fill: #d29922; font-weight: 700; }
+      .red { fill: #f85149; font-weight: 700; }
+      .purple { fill: #bc8cff; font-weight: 700; }
+      .badge-pass { fill: #238636; }
+      .badge-text { fill: #0d1117; font-weight: 800; }
+      .line { opacity: 0; animation: fadeIn 0.35s ease forwards; }
+      .d1 { animation-delay: 0.2s; }
+      .d2 { animation-delay: 0.7s; }
+      .d3 { animation-delay: 1.0s; }
+      .d4 { animation-delay: 1.3s; }
+      .d5 { animation-delay: 1.6s; }
+      .d6 { animation-delay: 2.0s; }
+      .d7 { animation-delay: 2.4s; }
+      .d8 { animation-delay: 3.1s; }
+      .d9 { animation-delay: 3.6s; }
+      .d10 { animation-delay: 4.0s; }
+      .d11 { animation-delay: 4.4s; }
+      .cursor { animation: blink 1s step-end infinite; fill: #58d1eb; }
+      @keyframes fadeIn { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }
+      @keyframes blink { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="880" height="430" rx="12" fill="url(#bg)" stroke="#30363d" stroke-width="1.5"/>
+  <rect x="0" y="0" width="880" height="36" rx="12" fill="#161b22"/>
+  <rect x="0" y="24" width="880" height="12" fill="#161b22"/>
+  <line x1="0" y1="36" x2="880" y2="36" stroke="#30363d" stroke-width="1"/>
+
+  <circle cx="22" cy="18" r="6" fill="#ff5f56"/>
+  <circle cx="42" cy="18" r="6" fill="#ffbd2e"/>
+  <circle cx="62" cy="18" r="6" fill="#27c93f"/>
+  <text x="440" y="22" text-anchor="middle" class="title">rbxtest - Headless Roblox Luau Sandbox (Rust + Luau 748)</text>
+
+  <g class="mono line d1">
+    <text x="20" y="64" class="cyan">$</text>
+    <text x="34" y="64" class="fg">rbxtest --coverage</text>
+    <text x="210" y="64" class="dim"># zero Roblox Studio · deterministic virtual clock · native LCOV</text>
+  </g>
+
+  <g class="mono line d2">
+    <text x="20" y="90" class="cyan">rbxtest</text>
+    <text x="84" y="90" class="dim">default.project.json · 3 suite(s)</text>
+  </g>
+
+  <g class="mono line d3">
+    <rect x="20" y="104" width="46" height="18" rx="3" class="badge-pass"/>
+    <text x="26" y="117" class="badge-text">PASS</text>
+    <text x="74" y="117" class="fg">tests/PassiveIncomeService.spec.luau</text>
+    <text x="366" y="117" class="dim">(12ms · 2 passed)</text>
+  </g>
+
+  <g class="mono line d4">
+    <rect x="20" y="128" width="46" height="18" rx="3" class="badge-pass"/>
+    <text x="26" y="141" class="badge-text">PASS</text>
+    <text x="74" y="141" class="fg">tests/PlayerDataService.spec.luau</text>
+    <text x="342" y="141" class="dim">(13ms · DataStore outage + BindToClose)</text>
+  </g>
+
+  <g class="mono line d5">
+    <rect x="20" y="152" width="46" height="18" rx="3" class="badge-pass"/>
+    <text x="26" y="165" class="badge-text">PASS</text>
+    <text x="74" y="165" class="fg">tests/ShopService.spec.luau</text>
+    <text x="296" y="165" class="dim">(14ms · RemoteEvent + VIP + ProcessReceipt)</text>
+  </g>
+
+  <g class="mono line d6">
+    <text x="30" y="192" class="dim">Test Files</text>
+    <text x="122" y="192" class="green">3 passed</text>
+    <text x="192" y="192" class="dim">· 0 failed (3 total)</text>
+    <text x="380" y="192" class="dim">Tests</text>
+    <text x="430" y="192" class="green">12 passed</text>
+    <text x="515" y="192" class="dim">Duration</text>
+    <text x="590" y="192" class="fg">16ms</text>
+  </g>
+
+  <g class="mono line d7">
+    <text x="30" y="218" class="dim">Coverage</text>
+    <text x="122" y="218" class="green">███████████████████</text>
+    <text x="271" y="218" class="dim">░</text>
+    <text x="290" y="218" class="green">93.98%</text>
+    <text x="352" y="218" class="dim">(156/166 executable Luau lines across 4 files)</text>
+  </g>
+
+  <line x1="20" y1="236" x2="860" y2="236" stroke="#21262d" stroke-width="1"/>
+
+  <g class="mono line d8">
+    <text x="20" y="262" class="cyan">$</text>
+    <text x="34" y="262" class="fg">rbxtest bench</text>
+    <text x="165" y="262" class="dim"># ops/sec · p50/p99 · 60fps frame budget · Luau GC heap alloc/op</text>
+  </g>
+
+  <g class="mono line d9">
+    <text x="20" y="288" class="dim">Benchmark                                      │    ops/sec │     p50 │     p99 │ 60fps % │ alloc/op</text>
+    <text x="20" y="306" class="dim">───────────────────────────────────────────────┼────────────┼─────────┼─────────┼─────────┼─────────</text>
+  </g>
+
+  <g class="mono line d10">
+    <text x="20" y="326" class="fg">  ItemCatalog.GetEffectivePrice lookup         │</text>
+    <text x="412" y="326" class="cyan">2.67M/s</text>
+    <text x="480" y="326" class="fg">│  0.21µs │</text>
+    <text x="572" y="326" class="dim">0.33µs │</text>
+    <text x="646" y="326" class="green">0.00%</text>
+    <text x="700" y="326" class="dim">│     0 B</text>
+
+    <text x="20" y="348" class="fg">  Sort 200-item player inventory by price      │</text>
+    <text x="420" y="348" class="cyan">20.3K/s</text>
+    <text x="480" y="348" class="fg">│  47.4µs │</text>
+    <text x="572" y="348" class="dim">71.0µs │</text>
+    <text x="646" y="348" class="green">0.30%</text>
+    <text x="700" y="348" class="dim">│   539 B</text>
+
+    <text x="20" y="370" class="fg">  CFrame lookAt + Lerp chain (60 transforms)   │</text>
+    <text x="428" y="370" class="cyan">6.3K/s</text>
+    <text x="480" y="370" class="fg">│ 144.5µs │</text>
+    <text x="564" y="370" class="dim">231.0µs │</text>
+    <text x="646" y="370" class="green">0.95%</text>
+    <text x="700" y="370" class="dim">│  1.9 KB</text>
+  </g>
+
+  <g class="mono line d11">
+    <text x="20" y="406" class="purple">MCP ready:</text>
+    <text x="108" y="406" class="fg">rbxtest mcp</text>
+    <text x="206" y="406" class="dim">· Fuzzing:</text>
+    <text x="292" y="406" class="yellow">test.prop + shrinking</text>
+    <text x="470" y="406" class="dim">· Real game:</text>
+    <text x="570" y="406" class="green">95/95 suites (5,818 steps)</text>
+    <rect x="780" y="394" width="8" height="15" class="cursor"/>
+  </g>
+</svg>

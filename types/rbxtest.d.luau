@@ -1,0 +1,157 @@
+declare type ExpectMatchers = {
+	toBe: (expected: any) -> (),
+	toEqual: (expected: any) -> (),
+	toMatchSnapshot: (hint: string?) -> (),
+	toBeNil: () -> (),
+	toBeDefined: () -> (),
+	toBeTruthy: () -> (),
+	toBeFalsy: () -> (),
+	toBeTypeOf: (expectedType: string) -> (),
+	toBeGreaterThan: (n: number) -> (),
+	toBeGreaterThanOrEqual: (n: number) -> (),
+	toBeLessThan: (n: number) -> (),
+	toBeLessThanOrEqual: (n: number) -> (),
+	toBeCloseTo: (expected: number, precision: number?) -> (),
+	toContain: (item: any) -> (),
+	toMatch: (pattern: string) -> (),
+	toHaveLength: (expectedLen: number) -> (),
+	toThrow: (expectedSubstr: string?) -> (),
+	toHaveBeenCalled: () -> (),
+	toHaveBeenCalledTimes: (expectedCount: number) -> (),
+	toHaveBeenCalledWith: (...any) -> (),
+	never: ExpectMatchers,
+	to: {
+		equal: (expected: any) -> (),
+		near: (expected: number, precision: number?) -> (),
+		throw: (expectedSubstr: string?) -> (),
+		be: {
+			ok: () -> (),
+			a: (expectedType: string) -> (),
+			near: (expected: number, precision: number?) -> (),
+		},
+	},
+}
+
+declare type MockSpy = {
+	calls: { { [number]: any, n: number } },
+	results: { any },
+	mockReturnValue: (self: MockSpy, value: any) -> MockSpy,
+	mockReturnValueOnce: (self: MockSpy, value: any) -> MockSpy,
+	mockImplementation: (self: MockSpy, fn: (...any) -> ...any) -> MockSpy,
+	mockClear: (self: MockSpy) -> MockSpy,
+	mockReset: (self: MockSpy) -> MockSpy,
+}
+
+declare type Arbitrary<T> = {
+	_isArb: boolean,
+	edges: () -> { T },
+	generate: (rng: () -> number) -> T,
+	shrink: (value: T) -> { T },
+}
+
+declare type PropertyOptions = {
+	runs: number?,
+	seed: number?,
+	maxShrinks: number?,
+}
+
+declare type BenchOptions = {
+	warmup: number?,
+	iterations: number?,
+	timeMs: number?,
+	time: number?,
+}
+
+declare type SandboxClock = {
+	Now: (self: SandboxClock) -> number,
+	Advance: (self: SandboxClock, seconds: number, step: number?) -> (),
+	Step: (self: SandboxClock, dt: number?) -> (),
+	Flush: (self: SandboxClock) -> (),
+	Reset: (self: SandboxClock) -> (),
+}
+
+declare type SandboxEnv = {
+	game: any,
+	workspace: any,
+	Clock: SandboxClock,
+	Players: any,
+	DataStore: any,
+	MemoryStore: any,
+	RunService: any,
+	CollectionService: any,
+	HttpService: any,
+	MarketplaceService: any,
+	MessagingService: any,
+	UserInputService: any,
+	ContextActionService: any,
+	AnalyticsService: any,
+	TeleportService: any,
+	PolicyService: any,
+	ReplicatedStorage: any,
+	ServerStorage: any,
+	ServerScriptService: any,
+	require: (self: SandboxEnv, target: any) -> any,
+	RunScript: (self: SandboxEnv, target: any) -> any,
+	Find: (self: SandboxEnv, path: string) -> any,
+	GetRemote: (self: SandboxEnv, path: string) -> any,
+	SetContext: (self: SandboxEnv, context: "server" | "client") -> (),
+	SetPlaceInfo: (self: SandboxEnv, info: { [string]: any }) -> (),
+	CreateClient: (self: SandboxEnv, localPlayer: any) -> any,
+}
+
+declare type SandboxApi = SandboxEnv & {
+	new: (projectPath: string?) -> SandboxEnv,
+	create: () -> SandboxEnv,
+	fromRojo: (projectPath: string) -> SandboxEnv,
+	fromPlace: (placePath: string) -> SandboxEnv,
+	fromDefault: () -> SandboxEnv,
+	reset: () -> SandboxEnv,
+	TriggerBindToClose: (maxBudget: number?) -> (),
+}
+
+declare describe: typeof(setmetatable(
+	{} :: {
+		skip: (name: string, fn: () -> ()) -> (),
+		only: (name: string, fn: () -> ()) -> (),
+	},
+	{} :: {
+		__call: (self: any, name: string, fn: () -> ()) -> (),
+	}
+))
+
+declare test: typeof(setmetatable(
+	{} :: {
+		skip: (name: string, fn: () -> ()) -> (),
+		only: (name: string, fn: () -> ()) -> (),
+		prop: <T>(name: string, schema: Arbitrary<T> | { [string]: Arbitrary<any> }, fn: (sample: T) -> (), opts: PropertyOptions?) -> (),
+	},
+	{} :: {
+		__call: (self: any, name: string, fn: () -> ()) -> (),
+	}
+))
+
+declare it: typeof(test)
+
+declare function beforeAll(fn: () -> ()): ()
+declare function afterAll(fn: () -> ()): ()
+declare function beforeEach(fn: () -> ()): ()
+declare function afterEach(fn: () -> ()): ()
+declare function expect(actual: any): ExpectMatchers
+declare function bench(name: string, fn: () -> (), opts: BenchOptions?): ()
+
+declare mock: {
+	fn: (defaultImpl: ((...any) -> ...any)?) -> MockSpy,
+}
+
+declare arb: {
+	int: (min: number?, max: number?) -> Arbitrary<number>,
+	number: (min: number?, max: number?) -> Arbitrary<number>,
+	exploitNumber: () -> Arbitrary<number>,
+	string: (maxLen: number?) -> Arbitrary<string>,
+	bool: () -> Arbitrary<boolean>,
+	oneOf: <T>(choices: { T }) -> Arbitrary<T>,
+	array: <T>(elem: Arbitrary<T>, minOrMaxLen: number?, maxLen: number?) -> Arbitrary<{ T }>,
+	record: (schema: { [string]: Arbitrary<any> }) -> Arbitrary<{ [string]: any }>,
+}
+
+declare sandbox: SandboxApi

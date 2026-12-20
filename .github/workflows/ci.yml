@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Format Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  security-audit:
+    name: Security Audit (RustSec)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  vscode:
+    name: VS Code Extension Syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: node --check editors/vscode/extension.js
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Strict Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Unit, Integration & Chaos Torture Tests
+        run: cargo test --locked
+      - name: Dogfood tests + coverage + interactive HTML report on example Roblox project
+        run: >
+          cargo run --release --locked -- run examples/rpg-shop
+          --coverage
+          --min-coverage 85
+          --repeat 2
+          --shuffle
+          --seed 42
+          --lcov examples/rpg-shop/coverage/lcov.info
+          --junit examples/rpg-shop/test-results.xml
+          --html examples/rpg-shop/reports/index.html
+      - name: Dogfood microbenchmarks, mutation testing & doctor
+        run: |
+          cargo run --release --locked -- doctor examples/rpg-shop --json
+          cargo run --release --locked -- bench examples/rpg-shop --iterations 50 --html examples/rpg-shop/reports/bench.html
+          cargo run --release --locked -- mutate examples/rpg-shop --min-score 50
+      - name: Upload coverage, JUnit, and HTML artifacts
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rbxtest-example-reports
+          path: |
+            examples/rpg-shop/coverage/lcov.info
+            examples/rpg-shop/test-results.xml
+            examples/rpg-shop/reports/index.html
+            examples/rpg-shop/reports/bench.html

@@ -1,0 +1,7 @@
+/target
+/coverage
+examples/**/coverage/
+examples/**/test-results.xml
+**/*.lcov
+**/*.profraw
+.DS_Store

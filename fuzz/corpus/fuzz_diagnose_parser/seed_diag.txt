@@ -1,0 +1,5 @@
+Source/Server/Shop.luau:42: Expected 10, received 5
+- Expected
++ Received
+  coins = 10
+Hint: check discount
