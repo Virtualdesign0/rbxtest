@@ -64,20 +64,29 @@ Instead of regex instrumentation or AST rewriting (which shifts line numbers):
 - **LCS diff (`luau/test_api.luau`):** `toEqual` and `toMatchSnapshot` serialize values deterministically (sorted keys, canonical Roblox datatypes) and compute a Longest Common Subsequence line diff used by the CLI, TUI, HTML report, and `--ai` output.
 - **Property shrinking (`test.prop` + `arb`):** Tests edge cases (`0`, `-1`, `math.huge`, `NaN`, empty/null-byte strings) before deterministic xorshift32 samples. On failure, greedy shrinking runs up to 60 steps to report a smaller counterexample and replay seed.
 
-## 6. MCP Server (`src/mcp.rs`)
+## 6. Chaos Tests (`luau/chaos.luau`, `luau/cloud.luau`, `luau/limits.luau`)
+
+- **One world, many servers:** every simulated server is a normal sandbox whose scheduler shares one clock with the others. Each timer belongs to a server. When a server dies, its timers and threads are dropped.
+- **Requests have three moments:** sent, applied, answered. The cloud applies a request on its own thread, so a write lands even if its server died, and an answer can be lost after the write.
+- **Seeds:** the steps come from the seed. The fate of a request comes from the seed plus server name, request name and how many times it was made, so removing one step does not reshuffle the rest.
+- **`UpdateAsync` probes:** probing calls user code extra times, which can change what happens next. So a probe either ends the scenario as a failure, or the scenario restarts from its seed without that probe.
+- **Shrinking:** drops steps, faults, slow requests and pauses while the same kind of failure remains.
+- **Speed:** servers tick every 0.1 virtual seconds while something happens and every second while idle.
+
+## 7. MCP Server (`src/mcp.rs`)
 
 `rbxtest mcp` implements Model Context Protocol (`2024-11-05`) over stdio JSON-RPC 2.0 with no extra runtime dependencies:
 
 - Tool calls (`list_tests`, `run_tests`, `get_coverage`, `run_benchmarks`) run with `quiet_print = true` and `show_progress = false` so stdout only carries JSON-RPC messages.
 - Paths are confined to the server root, disabling `timeout_ms` or `max_memory_mb` via `0` is rejected, and stdin lines are bounded at 4 MiB.
 
-## 7. Security and Parser Guards
+## 8. Security and Parser Guards
 
 - **Workspace confinement (`src/project/mod.rs`):** `confine_existing_path` and `confine_new_path` canonicalize roots and targets to block `..` traversal and symlink escapes. `host.resolveFile` and `host.readFile` only serve `.luau`/`.lua` files up to 16 MiB.
 - **Rojo and DOM validation (`src/project/rojo.rs`, `src/project/dom.rs`):** Tracks visited directories and project files to stop symlink and circular `.project.json` loops. Pre-validates binary `.rbxl`/`.rbxm` headers and chunk sizes before calling `rbx_binary`, rejects XML `DOCTYPE`/`ENTITY` declarations and deep nesting before `rbx_xml`, and wraps DOM parsing in `catch_unwind`.
 - **Open Cloud and terminal safety (`src/cloud.rs`, `src/diagnose.rs`):** Sends API keys via stdin-piped `curl --config -` using `data-raw` and `--proto =https`, validates `task_path` and restricts `api_key_env` to `ROBLOX_*`. Strips CSI/OSC escape sequences and bidi override chars from terminal output and quotes rerun commands with POSIX single quotes.
 
-## 8. Rust Lint Rules
+## 9. Rust Lint Rules
 
 Configured in `Cargo.toml` and enforced in CI (`.github/workflows/ci.yml`):
 

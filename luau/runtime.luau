@@ -1,12 +1,26 @@
 local host, embedded, defaultTree, workspaceRoot, luaurcAliases, quietPrint = ...
 
-local function createScheduler()
-	local virtualNow = 0
-	local timers = {}
-	local deferred = {}
-	local cancelled = setmetatable({}, { __mode = "k" })
-	local nextOrder = 0
-	local boundRunService = nil
+-- One world is one shared timeline. A normal sandbox owns its world. In a cluster every
+-- server has its own scheduler on the same world, so killing a server drops only its threads.
+local activeWorld = nil
+
+local function createWorld()
+	return {
+		now = 0,
+		timers = {},
+		deferred = {},
+		cancelled = setmetatable({}, { __mode = "k" }),
+		order = 0,
+		runServices = {},
+		frame = 1 / 60,
+		current = nil,
+	}
+end
+
+local function createScheduler(world, owner)
+	world = world or createWorld()
+	owner = owner or {}
+	local cancelled = world.cancelled
 	local onThreadCreated = nil
 
 	local scheduler = {}
@@ -16,25 +30,32 @@ local function createScheduler()
 	end
 
 	local function resumeSafe(thread, ...)
-		if cancelled[thread] or coroutine.status(thread) == "dead" then
+		if owner.dead or cancelled[thread] or coroutine.status(thread) == "dead" then
 			return
 		end
 		if coroutine.status(thread) == "normal" then
-			table.insert(deferred, { thread = thread, args = table.pack(...) })
+			table.insert(world.deferred, { resume = resumeSafe, thread = thread, args = table.pack(...) })
 			return
 		end
+		local previous = world.current
+		world.current = owner
 		local ok, err = coroutine.resume(thread, ...)
+		world.current = previous
 		if not ok then
-			error(tostring(err), 0)
+			if owner.onError then
+				owner.onError(tostring(err))
+			else
+				error(tostring(err), 0)
+			end
 		end
 	end
 
 	function scheduler.now()
-		return virtualNow
+		return world.now
 	end
 
 	function scheduler.bindRunService(rs)
-		boundRunService = rs
+		table.insert(world.runServices, { service = rs, owner = owner })
 	end
 
 	function scheduler.resumeThread(thread, ...)
@@ -59,7 +80,7 @@ local function createScheduler()
 		if onThreadCreated then
 			onThreadCreated(thread)
 		end
-		table.insert(deferred, { thread = thread, args = table.pack(...) })
+		table.insert(world.deferred, { resume = resumeSafe, thread = thread, args = table.pack(...) })
 		return thread
 	end
 
@@ -70,12 +91,14 @@ local function createScheduler()
 		if onThreadCreated then
 			onThreadCreated(thread)
 		end
-		nextOrder += 1
+		world.order += 1
 		local waitSecs = math.max(0, tonumber(duration) or 0)
-		table.insert(timers, {
-			wakeAt = virtualNow + waitSecs,
-			startedAt = virtualNow,
-			order = nextOrder,
+		table.insert(world.timers, {
+			wakeAt = world.now + waitSecs,
+			startedAt = world.now,
+			order = world.order,
+			resume = resumeSafe,
+			owner = owner,
 			thread = thread,
 			args = table.pack(...),
 			isWait = false,
@@ -86,17 +109,26 @@ local function createScheduler()
 	function scheduler.wait(duration)
 		local thread = coroutine.running()
 		assert(thread ~= nil, "task.wait must be called inside a coroutine")
-		nextOrder += 1
+		if activeWorld ~= nil and activeWorld ~= world then
+			error(
+				"This task library belongs to the spec file, not to a simulated server. Inside a chaos test use the global 'task' and 'game' directly instead of locals captured at the top of the spec.",
+				2
+			)
+		end
+		world.order += 1
 		local rawWait = tonumber(duration)
-		local waitSecs = if rawWait == nil or rawWait <= 0 then (1 / 60) else rawWait
-		local wakeAt = virtualNow + waitSecs
-		if wakeAt - virtualNow < waitSecs then
+		local shortest = if world.serversOnly then world.frame else 0
+		local waitSecs = if rawWait == nil or rawWait <= shortest then world.frame else rawWait
+		local wakeAt = world.now + waitSecs
+		if wakeAt - world.now < waitSecs then
 			wakeAt += 1e-9
 		end
-		table.insert(timers, {
+		table.insert(world.timers, {
 			wakeAt = wakeAt,
-			startedAt = virtualNow,
-			order = nextOrder,
+			startedAt = world.now,
+			order = world.order,
+			resume = resumeSafe,
+			owner = owner,
 			thread = thread,
 			args = nil,
 			isWait = true,
@@ -110,6 +142,7 @@ local function createScheduler()
 			if coroutine.status(thread) == "suspended" then
 				pcall(coroutine.close, thread)
 			end
+			local timers = world.timers
 			for i = #timers, 1, -1 do
 				if timers[i].thread == thread then
 					table.remove(timers, i)
@@ -120,27 +153,28 @@ local function createScheduler()
 
 	function scheduler.flushDeferred()
 		local guard = 0
-		while #deferred > 0 do
+		while #world.deferred > 0 do
 			guard += 1
 			if guard > 50000 then
 				error("Infinite task.defer loop detected", 2)
 			end
-			local batch = deferred
-			deferred = {}
+			local batch = world.deferred
+			world.deferred = {}
 			for i = 1, #batch do
 				local item = batch[i]
-				resumeSafe(item.thread, table.unpack(item.args, 1, item.args.n))
+				item.resume(item.thread, table.unpack(item.args, 1, item.args.n))
 			end
 		end
 	end
 
 	local function popNextDueTimer(limitTime)
+		local timers = world.timers
 		local bestIdx = nil
 		local best = nil
 		local i = 1
 		while i <= #timers do
 			local t = timers[i]
-			if cancelled[t.thread] or coroutine.status(t.thread) == "dead" then
+			if t.owner.dead or cancelled[t.thread] or coroutine.status(t.thread) == "dead" then
 				table.remove(timers, i)
 				continue
 			end
@@ -171,13 +205,13 @@ local function createScheduler()
 			if guard > 100000 then
 				error("Clock:Advance exceeded 100,000 scheduled wakeups (possible infinite wait(0) loop)", 2)
 			end
-			if nextTimer.wakeAt > virtualNow then
-				virtualNow = nextTimer.wakeAt
+			if nextTimer.wakeAt > world.now then
+				world.now = nextTimer.wakeAt
 			end
 			if nextTimer.isWait then
-				resumeSafe(nextTimer.thread, virtualNow - nextTimer.startedAt)
+				nextTimer.resume(nextTimer.thread, world.now - nextTimer.startedAt)
 			else
-				resumeSafe(nextTimer.thread, table.unpack(nextTimer.args, 1, nextTimer.args.n))
+				nextTimer.resume(nextTimer.thread, table.unpack(nextTimer.args, 1, nextTimer.args.n))
 			end
 		end
 		scheduler.flushDeferred()
@@ -185,53 +219,81 @@ local function createScheduler()
 
 	function scheduler.stepFrame(dt)
 		local delta = dt or (1 / 60)
-		local target = virtualNow + delta
+		local target = world.now + delta
 		scheduler.drainTimersUpTo(target)
-		virtualNow = target
-		if boundRunService then
-			boundRunService.Stepped:Fire(virtualNow, delta)
-			boundRunService.Heartbeat:Fire(delta)
-			boundRunService.RenderStepped:Fire(delta)
-			if boundRunService._RunRenderBindings then
-				boundRunService:_RunRenderBindings(delta)
+		world.now = target
+		for i = 1, #world.runServices do
+			local bound = world.runServices[i]
+			if bound.owner.dead then
+				continue
+			end
+			local rs = bound.service
+			if world.serversOnly then
+				-- Simulated servers never render, and firing unused signals adds up over thousands of runs.
+				if rs.Stepped:HasListeners() then
+					rs.Stepped:Fire(world.now, delta)
+				end
+				if rs.Heartbeat:HasListeners() then
+					rs.Heartbeat:Fire(delta)
+				end
+				continue
+			end
+			rs.Stepped:Fire(world.now, delta)
+			rs.Heartbeat:Fire(delta)
+			rs.RenderStepped:Fire(delta)
+			if rs._RunRenderBindings then
+				rs:_RunRenderBindings(delta)
 			end
 		end
-		scheduler.drainTimersUpTo(virtualNow)
-		if host.gcStep then
+		scheduler.drainTimersUpTo(world.now)
+		if host.gcStep and not world.serversOnly then
 			host.gcStep(4)
 		end
 	end
 
 	function scheduler.advance(dt, step)
 		assert(type(dt) == "number" and dt >= 0, "Clock:Advance expects a non-negative number of seconds")
-		local target = virtualNow + dt
-		local hasFrameListeners = boundRunService
-			and (boundRunService.Heartbeat:HasListeners() or boundRunService.Stepped:HasListeners())
+		local target = world.now + dt
+		local hasFrameListeners = false
+		for i = 1, #world.runServices do
+			local bound = world.runServices[i]
+			if not bound.owner.dead and (bound.service.Heartbeat:HasListeners() or bound.service.Stepped:HasListeners()) then
+				hasFrameListeners = true
+				break
+			end
+		end
 
 		if step ~= nil or hasFrameListeners then
-			local frameDt = step or (1 / 60)
-			assert(frameDt > 0, "Clock:Advance step must be > 0")
-			while virtualNow + frameDt < target - 1e-12 do
+			assert(step == nil or step > 0, "Clock:Advance step must be > 0")
+			while true do
+				if world.pickFrame then
+					world.frame = world.pickFrame(world.now)
+				end
+				local frameDt = step or world.frame
+				if world.now + frameDt >= target - 1e-12 then
+					break
+				end
 				scheduler.stepFrame(frameDt)
 			end
-			local remainder = target - virtualNow
+			local remainder = target - world.now
 			if remainder > 1e-12 then
 				scheduler.stepFrame(remainder)
 			end
 		else
 			scheduler.drainTimersUpTo(target)
-			virtualNow = target
+			world.now = target
 		end
 	end
 
 	function scheduler.reset()
-		for i = 1, #timers do
-			scheduler.cancel(timers[i].thread)
+		local pending = table.clone(world.timers)
+		for i = 1, #pending do
+			scheduler.cancel(pending[i].thread)
 		end
-		table.clear(timers)
-		table.clear(deferred)
-		virtualNow = 0
-		nextOrder = 0
+		table.clear(world.timers)
+		table.clear(world.deferred)
+		world.now = 0
+		world.order = 0
 	end
 
 	return scheduler
@@ -243,6 +305,9 @@ local BaseDataTypes = DataTypesFactory(nil)
 local InstanceFactory = embedded.instance()
 local ServicesFactory = embedded.services()
 local TestApiFactory = embedded.test_api()
+local CloudFactory = embedded.cloud()
+local ChaosFactory = embedded.chaos()
+local Limits = embedded.limits()()
 local origOs = os
 local origDebug = debug
 local aliases = luaurcAliases or {}
@@ -308,8 +373,8 @@ local function rbxTypeof(v)
 	return type(v)
 end
 
-local function createSandboxEnv(tree)
-	local scheduler = createScheduler()
+local function createSandboxEnv(tree, world, owner)
+	local scheduler = createScheduler(world, owner)
 	local Signal = SignalFactory(scheduler)
 	local DataTypes = table.clone(BaseDataTypes)
 	local sandboxDateTime = table.clone(BaseDataTypes.DateTime)
@@ -323,6 +388,8 @@ local function createSandboxEnv(tree)
 
 	local moduleCache = {}
 	local loadingSet = {}
+	-- Coverage keeps every tracked chunk alive, so chaos tests track only some of their servers.
+	local trackCoverage = owner == nil or owner.trackCoverage ~= false
 
 	local taskApi = {
 		spawn = scheduler.spawn,
@@ -479,7 +546,7 @@ local function createSandboxEnv(tree)
 				end,
 			}, { __index = sandboxGlobals })
 			local ok, result = pcall(function()
-				local chunk = host.compileModule(resolvedFile, src, modEnv, true)
+				local chunk = host.compileModule(resolvedFile, src, modEnv, trackCoverage)
 				return chunk()
 			end)
 			loadingSet[resolvedFile] = nil
@@ -515,7 +582,7 @@ local function createSandboxEnv(tree)
 		}, { __index = sandboxGlobals })
 
 		local ok, result = pcall(function()
-			local chunk = host.compileModule(chunkPath, source, modEnv, true)
+			local chunk = host.compileModule(chunkPath, source, modEnv, trackCoverage)
 			return chunk()
 		end)
 		loadingSet[target] = nil
@@ -689,7 +756,7 @@ local function createSandboxEnv(tree)
 				return requireTarget(t, chunkPath, inst)
 			end,
 		}, { __index = sandboxGlobals })
-		local chunk = host.compileModule(chunkPath, source, scriptEnv, true)
+		local chunk = host.compileModule(chunkPath, source, scriptEnv, trackCoverage)
 		return chunk()
 	end
 
@@ -810,7 +877,7 @@ local function createSandboxEnv(tree)
 					end,
 				}, { __index = clientGlobals })
 				local ok, result = pcall(function()
-					local chunk = host.compileModule(resolvedFile, src, modEnv, true)
+					local chunk = host.compileModule(resolvedFile, src, modEnv, trackCoverage)
 					return chunk()
 				end)
 				clientLoadingSet[resolvedFile] = nil
@@ -845,7 +912,7 @@ local function createSandboxEnv(tree)
 			}, { __index = clientGlobals })
 
 			local ok, result = pcall(function()
-				local chunk = host.compileModule(chunkPath, source, modEnv, true)
+				local chunk = host.compileModule(chunkPath, source, modEnv, trackCoverage)
 				return chunk()
 			end)
 			clientLoadingSet[target] = nil
@@ -892,7 +959,7 @@ local function createSandboxEnv(tree)
 					return clientRequire(t, chunkPath, inst)
 				end,
 			}, { __index = clientGlobals })
-			local chunk = host.compileModule(chunkPath, source, scriptEnv, true)
+			local chunk = host.compileModule(chunkPath, source, scriptEnv, trackCoverage)
 			return chunk()
 		end
 
@@ -972,6 +1039,31 @@ local function findInstanceBySourcePath(root, targetPath)
 	return nil
 end
 
+local lastExpectation = nil
+local chaos = ChaosFactory(host, CloudFactory(host, Limits), Limits, {
+	createWorld = createWorld,
+	createScheduler = createScheduler,
+	createServerEnv = function(world, owner)
+		return createSandboxEnv(defaultTree, world, owner)
+	end,
+	enter = function(world)
+		activeWorld = world
+		lastExpectation = nil
+	end,
+	leave = function()
+		activeWorld = nil
+	end,
+	lastExpectation = function()
+		return lastExpectation
+	end,
+})
+
+-- Spec code normally sees the default sandbox. Inside a chaos test it sees the server it runs on.
+local function specSandbox()
+	local current = activeWorld and activeWorld.current
+	return current and current.env or activeDefaultEnv
+end
+
 local controller = {}
 
 function controller.runSpec(specPath, specSource, filter, bail, updateSnapshots, isCi, shuffleSeed)
@@ -979,6 +1071,10 @@ function controller.runSpec(specPath, specSource, filter, bail, updateSnapshots,
 		specPath = specPath,
 		updateSnapshots = updateSnapshots == true,
 		isCi = isCi == true,
+		chaos = chaos,
+		onExpectationFailed = function(message)
+			lastExpectation = message
+		end,
 	})
 	local api = testRunner.api
 	local specScript = findInstanceBySourcePath(activeDefaultEnv.game, specPath)
@@ -998,11 +1094,11 @@ function controller.runSpec(specPath, specSource, filter, bail, updateSnapshots,
 		sandbox = sandboxApi,
 		typeof = rbxTypeof,
 		require = function(target)
-			return activeDefaultEnv:require(target, specPath, specScript)
+			return specSandbox():require(target, specPath, specScript)
 		end,
 	}, {
 		__index = function(_, key)
-			return activeDefaultEnv._globals[key]
+			return specSandbox()._globals[key]
 		end,
 	})
 

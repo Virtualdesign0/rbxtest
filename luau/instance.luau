@@ -1083,6 +1083,8 @@ return function(Signal, DataTypes, scheduler)
 		elseif className == "DataStoreOptions" then
 			state.props.AllScopes = false
 			state.extras.SetExperimentalFeatures = function() end
+		elseif className == "DataStoreGetOptions" then
+			state.props.UseCache = true
 		elseif className == "DataStoreSetOptions" or className == "DataStoreIncrementOptions" then
 			local meta = {}
 			state.extras.SetMetadata = function(_, m)

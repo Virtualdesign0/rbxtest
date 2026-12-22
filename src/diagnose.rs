@@ -107,10 +107,21 @@ pub fn extract_diff_and_hint(raw_err: &str) -> (Vec<String>, Option<String>) {
     let mut diff_lines = Vec::new();
     let mut inline_hint = None;
     let mut in_diff = false;
+    let mut in_chaos_report = false;
 
     for line in raw_err.lines().skip(1) {
         if let Some(rest) = line.strip_prefix("Hint:") {
             inline_hint = Some(rest.trim().to_string());
+            continue;
+        }
+        if line == "Chaos report:" {
+            in_chaos_report = true;
+            continue;
+        }
+        if in_chaos_report {
+            if !line.trim().is_empty() {
+                diff_lines.push(line.to_string());
+            }
             continue;
         }
         if line.starts_with("- Expected")
@@ -733,6 +744,21 @@ mod tests {
             hint.as_deref(),
             Some("run `rbxtest -u` to update snapshots")
         );
+    }
+
+    #[test]
+    fn keeps_every_line_of_a_chaos_report() {
+        let raw = "Server A overwrote a save it never saw\nChaos report:\n  Key: Data/1\n\nTimeline (1 of 20 steps left):\n     2.0s  Server A  starts\nHint: add seed = 6";
+        let (lines, hint) = extract_diff_and_hint(raw);
+        assert_eq!(
+            lines,
+            [
+                "  Key: Data/1",
+                "Timeline (1 of 20 steps left):",
+                "     2.0s  Server A  starts"
+            ]
+        );
+        assert_eq!(hint.as_deref(), Some("add seed = 6"));
     }
 
     #[test]

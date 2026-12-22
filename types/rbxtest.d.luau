@@ -55,6 +55,44 @@ declare type PropertyOptions = {
 	maxShrinks: number?,
 }
 
+declare type ChaosFaults = {
+	crash: (boolean | number)?,
+	shutdown: (boolean | number)?,
+	errors: (boolean | number)?,
+	lostReplies: (boolean | number)?,
+	crashDuringSave: (boolean | number)?,
+	lostMessages: (boolean | number)?,
+	slow: (boolean | number)?,
+}
+
+declare type ChaosWorld = {
+	seed: number,
+	model: { [any]: any },
+	players: { any },
+	crashes: number,
+	server: any,
+	Now: (self: ChaosWorld) -> number,
+	Saved: (self: ChaosWorld, store: string, key: any, scope: string?) -> any,
+	Seed: (self: ChaosWorld, store: string, key: any, value: any, scope: string?) -> (),
+	WaitUntil: (self: ChaosWorld, condition: () -> any, timeout: number?) -> any,
+}
+
+declare type ChaosOptions = {
+	servers: number?,
+	players: number?,
+	steps: number?,
+	runs: number?,
+	seed: number?,
+	settle: number?,
+	maxShrinks: number?,
+	lostUpdates: boolean?,
+	faults: (ChaosFaults | boolean)?,
+	limits: (boolean | number)?,
+	start: ((server: any, world: ChaosWorld) -> ())?,
+	actions: { [string]: (player: any, server: any, world: ChaosWorld) -> () }?,
+	check: ((world: ChaosWorld) -> ())?,
+}
+
 declare type BenchOptions = {
 	warmup: number?,
 	iterations: number?,
@@ -124,6 +162,7 @@ declare test: typeof(setmetatable(
 		skip: (name: string, fn: () -> ()) -> (),
 		only: (name: string, fn: () -> ()) -> (),
 		prop: <T>(name: string, schema: Arbitrary<T> | { [string]: Arbitrary<any> }, fn: (sample: T) -> (), opts: PropertyOptions?) -> (),
+		chaos: (name: string, options: ChaosOptions) -> (),
 	},
 	{} :: {
 		__call: (self: any, name: string, fn: () -> ()) -> (),

@@ -1544,13 +1544,17 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 		gameExtras.BindToClose = function(_, fn)
 			table.insert(closeCallbacks, fn)
 		end
-		gameExtras.TriggerBindToClose = function(_, maxBudget)
-			local budget = maxBudget or 30
+		gameExtras._StartClosing = function()
 			local threads = {}
 			for i = 1, #closeCallbacks do
 				local co = scheduler.spawn(closeCallbacks[i])
 				table.insert(threads, co)
 			end
+			return threads
+		end
+		gameExtras.TriggerBindToClose = function(_, maxBudget)
+			local budget = maxBudget or 30
+			local threads = gameExtras._StartClosing()
 			local elapsed = 0
 			local step = 0.05
 			while elapsed < budget do
