@@ -4,11 +4,22 @@ use rbxtest::cli::{Cli, Command};
 use rbxtest::{bench, doctor, mcp, mutate, runner, tui};
 use std::process::ExitCode;
 
+/// True when printing failed because the reader went away, as in `rbxtest | head`.
+fn is_closed_pipe(panic_message: &str) -> bool {
+    // ERROR_BROKEN_PIPE and ERROR_NO_DATA on Windows, EPIPE elsewhere.
+    let codes: &[&str] = if cfg!(windows) {
+        &["(os error 109)", "(os error 232)"]
+    } else {
+        &["(os error 32)"]
+    };
+    panic_message.contains("failed printing to")
+        && codes.iter().any(|code| panic_message.contains(code))
+}
+
 fn main() -> ExitCode {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let msg = info.to_string();
-        if msg.contains("Broken pipe") || msg.contains("os error 32") {
+        if is_closed_pipe(&info.to_string()) {
             std::process::exit(0);
         }
         default_hook(info);

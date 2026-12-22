@@ -60,7 +60,7 @@ jobs:
       - name: Strict Clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Unit, Integration & Chaos Torture Tests
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
       - name: Dogfood tests + coverage + interactive HTML report on example Roblox project
         run: >
           cargo run --release --locked -- run examples/rpg-shop
