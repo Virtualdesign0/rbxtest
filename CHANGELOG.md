@@ -5,6 +5,7 @@
 - `test.chaos`: runs server code on several simulated servers with shared DataStore, MemoryStore and MessagingService while servers crash, players hop and requests fail. Failures are shrunk, shown as a timeline and replayable by seed. Includes the documented request limits and finds `UpdateAsync` callbacks that ignore the old value.
 - Modules are compiled once per run, so `sandbox.reset()` and `sandbox.fromDefault()` are faster.
 - Fixed `expect(value):toMatchSnapshot("name")` (called with `:`), which never compared against the saved snapshot. Such snapshots get a new key, so run `rbxtest -u` once.
+- Fixed a crash on Windows when the output is cut off, as in `rbxtest | head`.
 - Fixed `DateTime` returning `nil` or erroring for some dates, mostly on Windows. `DateTime.fromIsoDate` now returns `nil` for impossible dates such as `2025-02-29`.
 
 ## 0.1.1
