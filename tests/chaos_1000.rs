@@ -89,6 +89,20 @@ describe("350+ Sandbox Chaos Scenarios", function()
 				expect(type(dt:ToIsoDate())).toBe("string")
 			end
 		end
+		expect(DateTime.fromIsoDate("9999-99-99T99:99:99Z")).toBeNil()
+		expect(DateTime.fromIsoDate("2025-02-29T00:00:00Z")).toBeNil()
+		for _, iso in ipairs({
+			"1969-12-31T23:59:59Z",
+			"1970-01-01T00:00:00Z",
+			"2000-02-29T12:30:45Z",
+			"2026-12-31T23:59:59Z",
+			"3500-03-01T00:00:00Z",
+		}) do
+			expect(DateTime.fromIsoDate(iso):ToIsoDate()).toBe(iso)
+		end
+		local before1970 = DateTime.fromUnixTimestamp(-1):ToUniversalTime()
+		expect(before1970.Year).toBe(1969)
+		expect(before1970.Second).toBe(59)
 		expect(typeof(DateTime.fromUnixTimestamp(0))).toBe("DateTime")
 		expect(typeof(DateTime.fromUnixTimestamp("1700000000" :: any))).toBe("DateTime")
 		expect(typeof(DateTime.fromUnixTimestamp("invalid" :: any))).toBe("DateTime")
@@ -320,6 +334,8 @@ end)"#,
     let first = Command::new(bin_path())
         .arg(&dir)
         .arg("--json")
+        // Writes new snapshots, which rbxtest refuses to do in CI.
+        .env_remove("CI")
         .output()
         .expect("snap fuzz write");
     assert!(

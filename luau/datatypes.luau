@@ -1026,28 +1026,64 @@ return function(scheduler)
 		return makeDateTime(tonumber(ms) or 0)
 	end
 
+	-- `os.date` and `os.time` fail for some dates, depending on the platform, so the calendar is computed here.
+	local function civilFromUnix(seconds)
+		local days = math.floor(seconds / 86400)
+		local rest = seconds - days * 86400
+		local shifted = days + 719468
+		local era = math.floor(shifted / 146097)
+		local dayOfEra = shifted - era * 146097
+		local yearOfEra = (dayOfEra - dayOfEra // 1460 + dayOfEra // 36524 - dayOfEra // 146096) // 365
+		local dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra // 4 - yearOfEra // 100)
+		local shiftedMonth = (5 * dayOfYear + 2) // 153
+		local month = if shiftedMonth < 10 then shiftedMonth + 3 else shiftedMonth - 9
+		return {
+			year = yearOfEra + era * 400 + (if month <= 2 then 1 else 0),
+			month = month,
+			day = dayOfYear - (153 * shiftedMonth + 2) // 5 + 1,
+			hour = rest // 3600,
+			min = rest % 3600 // 60,
+			sec = rest % 60,
+		}
+	end
+
+	local function unixFromCivil(y, mo, d, h, mi, s)
+		local year = if mo <= 2 then y - 1 else y
+		local era = year // 400
+		local yearOfEra = year - era * 400
+		local dayOfYear = (153 * (if mo > 2 then mo - 3 else mo + 9) + 2) // 5 + d - 1
+		local dayOfEra = yearOfEra * 365 + yearOfEra // 4 - yearOfEra // 100 + dayOfYear
+		return (era * 146097 + dayOfEra - 719468) * 86400 + h * 3600 + mi * 60 + s
+	end
+
+	local function isValidDate(y, mo, d, h, mi, s)
+		if mo < 1 or mo > 12 or d < 1 or h > 23 or mi > 59 or s > 59 then
+			return false
+		end
+		local isLeap = y % 4 == 0 and (y % 100 ~= 0 or y % 400 == 0)
+		local daysInMonth = { 31, if isLeap then 29 else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+		return d <= daysInMonth[mo]
+	end
+
 	function DateTime.fromIsoDate(iso)
 		local y, mo, d, h, mi, s = string.match(iso, "(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)")
-		if not y then
+		if
+			not y
+			or not isValidDate(tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(s))
+		then
 			return nil
 		end
-		local t = os.time({
-			year = tonumber(y),
-			month = tonumber(mo),
-			day = tonumber(d),
-			hour = tonumber(h),
-			min = tonumber(mi),
-			sec = tonumber(s),
-		})
+		local t = unixFromCivil(tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(s))
 		return makeDateTime(t * 1000)
 	end
 
 	function DateTimeMethods:ToIsoDate()
-		return os.date("!%Y-%m-%dT%H:%M:%SZ", self.UnixTimestamp)
+		local d = civilFromUnix(self.UnixTimestamp)
+		return string.format("%04d-%02d-%02dT%02d:%02d:%02dZ", d.year, d.month, d.day, d.hour, d.min, d.sec)
 	end
 
 	function DateTimeMethods:ToUniversalTime()
-		local d = os.date("!*t", self.UnixTimestamp)
+		local d = civilFromUnix(self.UnixTimestamp)
 		return {
 			Year = d.year,
 			Month = d.month,
