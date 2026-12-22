@@ -79,7 +79,7 @@ jobs:
           cargo run --release --locked -- mutate examples/rpg-shop --min-score 50
       - name: Upload coverage, JUnit, and HTML artifacts
         if: matrix.os == 'ubuntu-latest'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rbxtest-example-reports
           path: |
