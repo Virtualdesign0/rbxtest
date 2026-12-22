@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - `test.chaos`: runs server code on several simulated servers with shared DataStore, MemoryStore and MessagingService while servers crash, players hop and requests fail. Failures are shrunk, shown as a timeline and replayable by seed. Includes the documented request limits and finds `UpdateAsync` callbacks that ignore the old value.
 - Modules are compiled once per run, so `sandbox.reset()` and `sandbox.fromDefault()` are faster.
