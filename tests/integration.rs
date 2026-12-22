@@ -489,6 +489,8 @@ end)"#,
 
     let first = Command::new(bin_path())
         .arg(&temp_dir)
+        // Writes new snapshots, which rbxtest refuses to do in CI.
+        .env_remove("CI")
         .output()
         .expect("first snapshot run");
     assert!(

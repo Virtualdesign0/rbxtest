@@ -440,7 +440,11 @@ return function(host, opts)
 			check(ok, diff or string.format("Expected %s to equal %s", formatValue(actual), formatValue(expected)))
 		end
 
-		function matchers.toMatchSnapshot(hint)
+		function matchers.toMatchSnapshot(hint, methodCallHint)
+			-- `expect(x):toMatchSnapshot("name")` passes the matchers table first.
+			if hint == matchers then
+				hint = methodCallHint
+			end
 			assert(not inverted, "expect(...).never.toMatchSnapshot() is not supported")
 			local store = ensureSnapshotStore()
 			local baseName = if currentTestFullName ~= "" then currentTestFullName else "snapshot"

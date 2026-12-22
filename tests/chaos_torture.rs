@@ -108,6 +108,8 @@ end)"#,
     let out = Command::new(bin_path())
         .arg(&dir)
         .arg("--json")
+        // Writes new snapshots, which rbxtest refuses to do in CI.
+        .env_remove("CI")
         .output()
         .expect("run circular chaos");
     assert!(
