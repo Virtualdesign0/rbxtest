@@ -49,6 +49,10 @@ In `luau/runtime.luau`, `task.wait`, `task.delay`, `task.defer`, `task.spawn`, `
 - **Re-entrant resume:** When a callback tries to resume a coroutine whose status is `normal` (which happens in libraries like ProfileStore), `resumeSafe` queues the resume onto the deferred queue instead of throwing `cannot resume normal coroutine`.
 - **Async `TriggerBindToClose`:** Spawns all `game:BindToClose` handlers and steps the virtual clock in 50ms increments up to Roblox's 30-second shutdown budget until they finish.
 
+### Roblox API data
+
+`src/reflection.rs` reads classes, properties, defaults and enums from `rbx_reflection_database`. That crate has no methods, events or callbacks, so `scripts/update-members.py` writes those to `src/runtime/members.txt`. `luau/instance.luau` uses both for errors, defaults and conversions, and `luau/classes.luau` holds the behaviour of single classes. A spec file only pays for the classes it uses.
+
 ## 4. Native Luau VM Coverage
 
 Instead of regex instrumentation or AST rewriting (which shifts line numbers):

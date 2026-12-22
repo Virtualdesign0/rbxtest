@@ -84,9 +84,9 @@ fn chaos_circular_tables_and_extreme_floats_never_crash_or_hang() {
 
 		local DS = game:GetService("DataStoreService")
 		local store = DS:GetDataStore("Loops")
-		store:SetAsync("k", a)
-		local got = store:GetAsync("k")
-		expect(got.label).toBe("loop")
+		expect(function()
+			store:SetAsync("k", a)
+		end).toThrow("contains itself")
 	end)
 
 	test("handles NaN, +Inf, -Inf, and -0 in snapshots and fuzzing", function()

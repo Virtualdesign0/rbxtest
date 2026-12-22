@@ -9,8 +9,16 @@ return function(host, Limits)
 	local MAX_MESSAGE_BYTES = 1024
 	local EPOCH = 1700000000
 
+	local function copyBuffer(from)
+		local copy = buffer.create(buffer.len(from))
+		buffer.copy(copy, 0, from)
+		return copy
+	end
+
 	local function deepClone(val)
-		if type(val) ~= "table" then
+		if type(val) == "buffer" then
+			return copyBuffer(val)
+		elseif type(val) ~= "table" then
 			return val
 		end
 		local copy = {}
@@ -116,12 +124,16 @@ return function(host, Limits)
 	local function findUnstorable(val, path, seen)
 		local kind = type(val)
 		if kind == "function" or kind == "thread" or kind == "userdata" or kind == "vector" then
-			return path .. " is a " .. kind
+			return path .. " is a " .. (if kind == "vector" then "Vector3" else kind)
+		elseif kind == "string" and utf8.len(val) == nil then
+			return path .. " is not valid UTF-8 text"
 		elseif kind ~= "table" then
 			return nil
 		end
-		if getmetatable(val) ~= nil then
-			return path .. " is a Roblox object or has a metatable"
+		local meta = getmetatable(val)
+		if meta ~= nil then
+			local name = if type(meta) == "table" then rawget(meta, "__rbxtype") else nil
+			return path .. " is a " .. (name or "table with a metatable")
 		end
 		if seen[val] then
 			return path .. " contains itself"
@@ -137,19 +149,46 @@ return function(host, Limits)
 		return nil
 	end
 
-	-- Returns the serialized size.
+	-- What Roblox keeps of a value. A table with a list part keeps only the list, up to `#`;
+	-- in other tables number keys become strings. Also returns the path of the first thing dropped.
+	local function toStored(val, path)
+		if type(val) == "buffer" then
+			return copyBuffer(val), nil
+		elseif type(val) ~= "table" then
+			return val, nil
+		end
+		local out = {}
+		local dropped = nil
+		local length = #val
+		for k, v in val do
+			local name = path .. "." .. tostring(k)
+			local isListItem = type(k) == "number" and k >= 1 and k <= length and k % 1 == 0
+			if length > 0 and not isListItem then
+				dropped = dropped or name
+			else
+				local copy, inner = toStored(v, name)
+				out[if length > 0 or type(k) == "string" then k else tostring(k)] = copy
+				dropped = dropped or inner
+			end
+		end
+		return out, dropped
+	end
+
+	-- Returns the serialized size, the value as Roblox keeps it, and what got dropped from it.
 	local function checkStorable(val, limit)
 		local problem = findUnstorable(val, "value", {})
 		if problem then
 			error("104: Cannot store this value in a data store: " .. problem, 0)
 		end
-		local size = if type(val) == "table" then #host.jsonEncode(val) else #tostring(val) + 2
+		local stored, dropped = toStored(val, "value")
+		local isPlain = type(val) ~= "table" and type(val) ~= "buffer"
+		local size = if isPlain then #tostring(val) + 2 else #host.jsonEncode(stored)
 		if limit ~= nil and size > limit then
 			error("ItemValueSizeTooLarge: Value size exceeds limit (32 KB)", 0)
 		elseif size > MAX_VALUE_BYTES then
 			error("105: Serialized value exceeds the 4 MB limit (" .. size .. " bytes)", 0)
 		end
-		return size
+		return size, stored, dropped
 	end
 
 	-- A copy that looks different everywhere, to see whether a callback notices.
@@ -201,14 +240,20 @@ return function(host, Limits)
 	local Cloud = {}
 
 	-- cluster supplies: scheduler (never dies), decide(server, kind, label), log(server, text),
-	-- lostUpdate(server, details), crash(server, reason), limits (nil = unlimited),
-	-- shouldProbe(server, label, callback) and cleared(probe, readsOld) for the UpdateAsync check
+	-- lostUpdate(server, details), lostKey(server, details), crash(server, reason), limits (nil = unlimited),
+	-- shouldProbe(server, label, callback) and cleared(probe, readsOld) for the UpdateAsync check.
+	-- With `direct` every request is answered at once: direct(kind, store) runs before each
+	-- request and may wait or raise an error. The other functions are not used then.
 	function Cloud.new(cluster)
 		local stores = {}
 		local memory = { maps = {}, hashes = {}, queues = {} }
 		local topics = {}
 		local clock = cluster.scheduler
 		local cloud = { requests = 0 }
+		local direct = cluster.direct
+		-- Nobody reads the log of a direct cloud, so do not spend time on its texts.
+		local describeValue = if direct then tostring else describeValue
+		local describeChange = if direct then tostring else describeChange
 
 		local function unixNow()
 			return EPOCH + clock.now()
@@ -218,7 +263,7 @@ return function(host, Limits)
 			local id = (if ordered then "ordered" else "standard") .. "\0" .. (scope or "global") .. "\0" .. name
 			local store = stores[id]
 			if store == nil then
-				store = { id = id, name = name, ordered = ordered, entries = {} }
+				store = { id = id, name = name, scope = scope or "global", ordered = ordered, entries = {} }
 				stores[id] = store
 			end
 			return store
@@ -306,6 +351,16 @@ return function(host, Limits)
 
 		-- Sends one request. `apply` runs in the cloud and returns the reply. Yields until the reply.
 		local function request(server, kind, label, isWrite, apply, cost)
+			if direct then
+				-- UpdateAsync is one call: its read part stands for both.
+				local method = string.gsub(kind, "%(read%)$", "")
+				if method ~= kind or not string.find(kind, "UpdateAsync", 1, true) then
+					cloud.requests += 1
+					direct(method, if cost then cost.store else nil)
+				end
+				local result = table.pack(apply())
+				return table.unpack(result, 2, result.n)
+			end
 			local thread = coroutine.running()
 			if server.owner.dead then
 				return coroutine.yield()
@@ -398,7 +453,7 @@ return function(host, Limits)
 		local function checkLostUpdate(server, store, key, newValue, kind)
 			local seen = server.seen[store.id .. "\0" .. key]
 			local current = store.entries[key]
-			if store.ordered or seen == nil or current == nil or current.writer == server then
+			if direct or store.ordered or seen == nil or current == nil or current.writer == server then
 				return
 			end
 			if seen.number >= current.number then
@@ -422,7 +477,7 @@ return function(host, Limits)
 		-- server's change disappears, call the callback again with different old values: if the
 		-- answer never moves, it does not look at the old value.
 		local function checkIgnoredOldValue(server, store, key, callback, info, seen, base, written)
-			if store.ordered or seen == nil or base == nil or base.writer == server then
+			if direct or store.ordered or seen == nil or base == nil or base.writer == server then
 				return
 			end
 			if seen.number >= base.number or sameValue(base.value, seen.value) or sameValue(base.value, written) then
@@ -519,6 +574,7 @@ return function(host, Limits)
 					bytes = if entry then entry.bytes else 0
 				end
 				return {
+					store = store,
 					family = family,
 					access = access,
 					key = if key then store.id .. "\0" .. key else nil,
@@ -530,6 +586,9 @@ return function(host, Limits)
 					{ number = if entry then entry.number else 0, value = if entry then entry.value else nil }
 			end
 			local function remember(key, entry)
+				if direct then
+					return
+				end
 				cache[key] = { entry = entry, untilTime = clock.now() + GET_CACHE_SECONDS }
 			end
 			local function normalizeKey(key)
@@ -540,6 +599,11 @@ return function(host, Limits)
 					error("102: Key name exceeds the 50 character limit.", 3)
 				end
 				return k
+			end
+			local function reportDropped(kind, key, dropped)
+				if dropped and not direct then
+					cluster.lostKey(server, { kind = kind, store = store.name, key = key, path = dropped })
+				end
 			end
 			local function present(entry)
 				if entry == nil or entry.value == nil then
@@ -593,8 +657,9 @@ return function(host, Limits)
 				if ordered and (type(value) ~= "number" or value ~= math.floor(value)) then
 					error("103: OrderedDataStore only stores whole numbers.", 2)
 				end
-				local bytes = checkStorable(value)
-				local entry = write("SetAsync", key, deepClone(value), bytes, deepClone(userIds), options)
+				local bytes, stored, dropped = checkStorable(value)
+				reportDropped("SetAsync", key, dropped)
+				local entry = write("SetAsync", key, stored, bytes, deepClone(userIds), options)
 				return entry.versionId
 			end
 
@@ -640,8 +705,9 @@ return function(host, Limits)
 						cluster.log(server, "UpdateAsync " .. label .. " cancelled by its callback")
 						return nil
 					end
-					local bytes = checkStorable(value)
-					value, userIds, metadata = deepClone(value), deepClone(userIds), deepClone(metadata)
+					local bytes, stored, dropped = checkStorable(value)
+					reportDropped("UpdateAsync", k, dropped)
+					value, userIds, metadata = stored, deepClone(userIds), deepClone(metadata)
 
 					local entry = request(server, "UpdateAsync", label, true, function()
 						local latest = store.entries[k]
@@ -785,7 +851,19 @@ return function(host, Limits)
 			local handle = {}
 			local label = name .. "/"
 
+			local function normalizeKey(key)
+				if type(key) ~= "string" and type(key) ~= "number" then
+					error("MemoryStore: the key must be a string, got " .. typeof(key), 3)
+				end
+				local k = tostring(key)
+				if k == "" or #k > 128 then
+					error("MemoryStore: the key must have 1 to 128 characters", 3)
+				end
+				return k
+			end
+
 			function handle:GetAsync(key)
+				key = normalizeKey(key)
 				local value, sortKey = memoryRequest(server, kindName .. ".GetAsync", label .. key, false, function()
 					local entry = liveEntry(bucket, key)
 					if entry == nil then
@@ -797,9 +875,9 @@ return function(host, Limits)
 			end
 
 			function handle:SetAsync(key, value, expiration, sortKey)
+				key = normalizeKey(key)
 				checkExpiration(expiration)
-				local bytes = checkStorable(value, Limits.MEMORY_VALUE_BYTES)
-				local copy = deepClone(value)
+				local bytes, copy = checkStorable(value, Limits.MEMORY_VALUE_BYTES)
 				memoryRequest(server, kindName .. ".SetAsync", label .. key, true, function()
 					local old = liveEntry(bucket, key)
 					checkMemoryRoom(bytes - (if old then old.bytes else -#key))
@@ -810,6 +888,7 @@ return function(host, Limits)
 			end
 
 			function handle:RemoveAsync(key)
+				key = normalizeKey(key)
 				memoryRequest(server, kindName .. ".RemoveAsync", label .. key, true, function()
 					bucket[key] = nil
 					return "removed"
@@ -817,6 +896,7 @@ return function(host, Limits)
 			end
 
 			function handle:UpdateAsync(key, transform, expiration)
+				key = normalizeKey(key)
 				checkExpiration(expiration)
 				while true do
 					local base = memoryRequest(server, kindName .. ".UpdateAsync(read)", label .. key, false, function()
@@ -826,8 +906,7 @@ return function(host, Limits)
 					if value == nil then
 						return nil
 					end
-					local bytes = checkStorable(value, Limits.MEMORY_VALUE_BYTES)
-					local copy = deepClone(value)
+					local bytes, copy = checkStorable(value, Limits.MEMORY_VALUE_BYTES)
 					local done = memoryRequest(server, kindName .. ".UpdateAsync", label .. key, true, function()
 						if liveEntry(bucket, key) ~= base then
 							return "retries: another server changed it in between", false
@@ -928,8 +1007,7 @@ return function(host, Limits)
 
 			function handle:AddAsync(value, expiration, priority)
 				checkExpiration(expiration)
-				local bytes = checkStorable(value, Limits.MEMORY_VALUE_BYTES)
-				local copy = deepClone(value)
+				local bytes, copy = checkStorable(value, Limits.MEMORY_VALUE_BYTES)
 				memoryRequest(server, "Queue.AddAsync", name, true, function()
 					checkMemoryRoom(bytes)
 					queue.order += 1
@@ -991,6 +1069,19 @@ return function(host, Limits)
 				end
 			end
 
+			function handle:GetSizeAsync(excludeInvisible)
+				return memoryRequest(server, "Queue.GetSizeAsync", name, false, function()
+					local now = clock.now()
+					local size = 0
+					for _, item in ipairs(queue.items) do
+						if item.expiresAt > now and (not excludeInvisible or item.hiddenUntil <= now) then
+							size += 1
+						end
+					end
+					return "-> " .. size, size
+				end)
+			end
+
 			function handle:RemoveAsync(readId)
 				memoryRequest(server, "Queue.RemoveAsync", name, true, function()
 					local now = clock.now()
@@ -1032,6 +1123,24 @@ return function(host, Limits)
 				return dataStore.GetDataStore(nil, "__Global__")
 			end
 
+			dataStore.ListDataStoresAsync = function(_, prefix, pageSize)
+				local items = request(server, "ListDataStoresAsync", "all stores", false, function()
+					local seen, list = {}, {}
+					for _, store in stores do
+						if not store.ordered and not seen[store.name] and next(store.entries) ~= nil then
+							seen[store.name] = true
+							if prefix == nil or string.sub(store.name, 1, #prefix) == prefix then
+								table.insert(list, { DataStoreName = store.name })
+							end
+						end
+					end
+					table.sort(list, function(a, b)
+						return a.DataStoreName < b.DataStoreName
+					end)
+					return "-> " .. #list .. " stores", list
+				end)
+				return createPages(items, if pageSize and pageSize > 0 then pageSize else 50)
+			end
 			dataStore.GetRequestBudgetForRequestType = function(_, requestType)
 				return if cluster.limits then cluster.limits.budgetFor(server, requestType) else 10000
 			end
@@ -1060,6 +1169,9 @@ return function(host, Limits)
 				end)
 			end
 
+			if env.MessagingService == nil then
+				return
+			end
 			local messaging = rawget(env.MessagingService, "_state").extras
 			local function checkTopic(topic)
 				if type(topic) ~= "string" or #topic < 1 or #topic > 80 then
@@ -1091,9 +1203,8 @@ return function(host, Limits)
 			end
 			messaging.PublishAsync = function(_, topic, data)
 				checkTopic(topic)
-				checkStorable(data)
-				local payload = deepClone(data)
-				if type(payload) == "table" and #host.jsonEncode(payload) > MAX_MESSAGE_BYTES then
+				local bytes, payload = checkStorable(data)
+				if type(payload) == "table" and bytes > MAX_MESSAGE_BYTES then
 					error("MessagingService: message is larger than 1 kB", 2)
 				end
 				request(server, "PublishAsync", topic, false, function()
@@ -1131,6 +1242,24 @@ return function(host, Limits)
 			end
 		end
 
+		-- Empties the cloud. Handles that scripts already hold stay connected to it.
+		function cloud.clearStores()
+			for _, store in pairs(stores) do
+				table.clear(store.entries)
+			end
+		end
+
+		function cloud.clearMemory()
+			for _, group in ipairs({ memory.maps, memory.hashes }) do
+				for _, bucket in pairs(group) do
+					table.clear(bucket)
+				end
+			end
+			for _, queue in pairs(memory.queues) do
+				table.clear(queue.items)
+			end
+		end
+
 		-- Reads the stored value directly, without a request.
 		function cloud.saved(name, key, scope)
 			local entry = openStore(name, scope, false).entries[tostring(key)]
@@ -1138,7 +1267,8 @@ return function(host, Limits)
 		end
 
 		function cloud.seed(name, key, value, scope)
-			commit({ name = "test setup" }, openStore(name, scope, false), tostring(key), value, checkStorable(value))
+			local bytes, stored = checkStorable(value)
+			commit({ name = "test setup" }, openStore(name, scope, false), tostring(key), stored, bytes)
 		end
 
 		return cloud

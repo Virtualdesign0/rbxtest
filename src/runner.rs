@@ -151,7 +151,8 @@ pub fn run_suite_with_options(path: &Path, opts: &SuiteOptions) -> Result<Execut
         config.timeout_ms,
         opts.max_memory_mb_override,
         config.max_memory_mb,
-    );
+    )
+    .with_strict_instances(config.strict_instances);
     let luaurc_aliases = if target_is_dom {
         BTreeMap::new()
     } else {
@@ -552,7 +553,7 @@ fn run_once(args: &RunArgs) -> Result<bool> {
             );
             println!(
                 "   {}",
-                "Searched for: *.spec.luau, *.spec.lua, *TestServer.luau, and *.spec/*TestServer ModuleScripts inside .rbxl/.rbxlx/.rbxm/.rbxmx".dimmed()
+                "Searched for: *.spec.luau, *.spec.lua, *.test.luau with JestGlobals, *TestServer.luau, and *.spec/*TestServer ModuleScripts inside .rbxl/.rbxlx/.rbxm/.rbxmx".dimmed()
             );
             println!(
                 "   {} {}",
@@ -804,12 +805,21 @@ pub(crate) fn discover_spec_files(root: &Path) -> Vec<PathBuf> {
             continue;
         }
         let name = entry.file_name().to_string_lossy();
-        if name.ends_with(".spec.luau") || name.ends_with(".spec.lua") {
+        let is_test = name.ends_with(".test.luau") || name.ends_with(".test.lua");
+        if name.ends_with(".spec.luau")
+            || name.ends_with(".spec.lua")
+            || (is_test && std::fs::read_to_string(entry.path()).is_ok_and(|s| is_jest_test(&s)))
+        {
             specs.push(entry.into_path());
         }
     }
     specs.sort();
     specs
+}
+
+/// Other test runners also use `.test` files, so only those written for Jest-Lua count.
+pub(crate) fn is_jest_test(source: &str) -> bool {
+    source.contains("JestGlobals")
 }
 
 fn is_cmdr_test_server_filename(name: &str) -> bool {
@@ -907,7 +917,7 @@ pub fn execute_init(args: &InitArgs) -> Result<()> {
         let template = r#"--!strict
 describe("Roblox Sandbox Example", function()
 	test("handles fake players and virtual clock", function()
-		local Players = game:GetService("Players")
+		local Players = sandbox.Players
 		local joinedName: string? = nil
 
 		Players.PlayerAdded:Connect(function(player)
@@ -1018,8 +1028,7 @@ end)
 
     let settings_file = vscode_dir.join("settings.json");
     if !settings_file.exists() {
-        let settings_json =
-            "{\n  \"luau-lsp.types.definitionFiles\": [\"types/rbxtest.d.luau\"]\n}\n";
+        let settings_json = "{\n  \"luau-lsp.types.definitionFiles\": { \"@rbxtest\": \"types/rbxtest.d.luau\" }\n}\n";
         fs::write(&settings_file, settings_json)?;
         println!("{} Created {}", "✓".green().bold(), settings_file.display());
     }

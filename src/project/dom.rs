@@ -1,8 +1,10 @@
 use crate::project::{VirtualNode, relative_posix_path};
+use crate::reflection::{script_properties, variant_to_json};
 use anyhow::{Context, Result};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{Instance, WeakDom};
-use serde_json::{Value, json};
+use serde_json::json;
+use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -267,17 +269,25 @@ fn load_dom_reader<R: std::io::Read + std::io::Seek>(
     };
 
     let root_inst = dom.root();
+    let targets: HashSet<Ref> = dom
+        .descendants()
+        .flat_map(|inst| inst.properties.values())
+        .filter_map(|value| match value {
+            Variant::Ref(target) => Some(*target),
+            _ => None,
+        })
+        .collect();
     let mut count = 0usize;
 
     if (ext_lower == "rbxm" || ext_lower == "rbxmx") && root_inst.children().len() == 1 {
         let child_ref = root_inst.children()[0];
-        return convert_instance(&dom, child_ref, rel_base, "", 0, &mut count);
+        return convert_instance(&dom, &targets, child_ref, rel_base, "", 0, &mut count);
     }
 
     let mut root = VirtualNode::new("DataModel", "DataModel");
     for &child_ref in root_inst.children() {
         root.children.push(convert_instance(
-            &dom, child_ref, rel_base, "", 1, &mut count,
+            &dom, &targets, child_ref, rel_base, "", 1, &mut count,
         )?);
     }
     Ok(root)
@@ -285,6 +295,7 @@ fn load_dom_reader<R: std::io::Read + std::io::Seek>(
 
 fn convert_instance(
     dom: &WeakDom,
+    targets: &HashSet<Ref>,
     r: Ref,
     dom_file: &str,
     parent_path: &str,
@@ -308,6 +319,7 @@ fn convert_instance(
     };
 
     let mut node = VirtualNode::new(inst.name.clone(), inst.class.to_string());
+    node.referent = targets.contains(&r).then(|| r.to_string());
 
     for (prop_name, variant) in &inst.properties {
         let key = prop_name.as_str();
@@ -322,7 +334,7 @@ fn convert_instance(
             && let Variant::Attributes(attrs) = variant
         {
             for (ak, av) in attrs.iter() {
-                if let Some(jv) = variant_to_json(av) {
+                if let Some(jv) = variant_to_json(av, None) {
                     node.attributes.insert(ak.to_string(), jv);
                 }
             }
@@ -336,14 +348,23 @@ fn convert_instance(
             }
             continue;
         }
-        if let Some(jv) = variant_to_json(variant) {
-            node.properties.insert(key.to_string(), jv);
+        if let Variant::Ref(target) = variant {
+            if target.is_some() {
+                node.properties.insert(
+                    key.to_string(),
+                    json!({ "__type": "Ref", "v": [target.to_string()] }),
+                );
+            }
+            continue;
         }
+        node.properties
+            .extend(script_properties(&node.class_name, key, variant));
     }
 
     for &child_ref in inst.children() {
         node.children.push(convert_instance(
             dom,
+            targets,
             child_ref,
             dom_file,
             &current_path,
@@ -353,35 +374,6 @@ fn convert_instance(
     }
 
     Ok(node)
-}
-
-fn variant_to_json(v: &Variant) -> Option<Value> {
-    match v {
-        Variant::Bool(b) => Some(Value::Bool(*b)),
-        Variant::Float32(f) => serde_json::Number::from_f64(*f as f64).map(Value::Number),
-        Variant::Float64(f) => serde_json::Number::from_f64(*f).map(Value::Number),
-        Variant::Int32(i) => Some(json!(*i)),
-        Variant::Int64(i) => Some(json!(*i)),
-        Variant::String(s) => Some(Value::String(s.clone())),
-        Variant::Vector3(vec) => Some(json!({
-            "__type": "Vector3",
-            "x": vec.x,
-            "y": vec.y,
-            "z": vec.z
-        })),
-        Variant::Vector2(vec) => Some(json!({
-            "__type": "Vector2",
-            "x": vec.x,
-            "y": vec.y
-        })),
-        Variant::Color3(c) => Some(json!({
-            "__type": "Color3",
-            "r": c.r,
-            "g": c.g,
-            "b": c.b
-        })),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

@@ -66,14 +66,15 @@ pub struct MutationReport {
 
 pub fn execute_mutate(args: &MutateArgs) -> Result<bool> {
     let started = Instant::now();
-    let limits = VmLimits {
-        timeout_ms: args.timeout,
-        max_memory_mb: args.max_memory_mb,
-    };
     let scan_root = fs::canonicalize(&args.path)
         .with_context(|| format!("Target path does not exist: {}", args.path.display()))?;
 
     let config = RbxtestConfig::load(&scan_root)?;
+    let limits = VmLimits {
+        timeout_ms: args.timeout,
+        max_memory_mb: args.max_memory_mb,
+        strict_instances: config.strict_instances.unwrap_or(true),
+    };
     let luaurc_aliases = load_luaurc_aliases(&scan_root);
     let excludes = config.effective_coverage_excludes(false);
     let explicit_project = args.project.as_deref().or(config.project.as_deref());
@@ -493,6 +494,8 @@ fn discover_mutable_sources(root: &Path, file_filter: Option<&str>) -> Vec<PathB
         if !is_luau
             || name.ends_with(".spec.luau")
             || name.ends_with(".spec.lua")
+            || name.ends_with(".test.luau")
+            || name.ends_with(".test.lua")
             || name.ends_with(".bench.luau")
             || name.ends_with(".bench.lua")
             || name.ends_with(".d.luau")

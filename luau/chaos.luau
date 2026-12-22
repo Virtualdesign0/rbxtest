@@ -194,6 +194,9 @@ return function(host, Cloud, Limits, bridge)
 			lostUpdate = function(server, details)
 				self:_reportLostUpdate(server, details)
 			end,
+			lostKey = function(server, details)
+				self:_reportLostKey(server, details)
+			end,
 			crash = function(server, reason)
 				self:_kill(server, "CRASHES " .. reason)
 			end,
@@ -302,6 +305,24 @@ return function(host, Cloud, Limits, bridge)
 				describeValue(d.lost),
 				server.name,
 				describeValue(d.written),
+				d.kind
+			)
+		)
+	end
+
+	function World:_reportLostKey(server, d)
+		if not self._lostUpdates then
+			return
+		end
+		self:_fail(
+			"lostKey",
+			string.format(
+				"%s saved a table that a data store cannot keep\n  Key: %s/%s\n  %s is lost: next to a list part, only the list is stored\n  %s wrote it with %s",
+				server.name,
+				d.store,
+				d.key,
+				d.path,
+				server.name,
 				d.kind
 			)
 		)

@@ -463,7 +463,8 @@ fn tool_run_benchmarks(args: &Value, default_root: &Path) -> Result<String> {
     } else {
         RbxtestConfig::load(&scan_root)?
     };
-    let limits = VmLimits::from_sources(None, config.timeout_ms, None, config.max_memory_mb);
+    let limits = VmLimits::from_sources(None, config.timeout_ms, None, config.max_memory_mb)
+        .with_strict_instances(config.strict_instances);
     let aliases = if target_is_dom {
         std::collections::BTreeMap::new()
     } else {

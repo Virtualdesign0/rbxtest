@@ -1,6 +1,7 @@
 pub mod dom;
 pub mod rojo;
 
+use crate::runner::is_jest_test;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -10,6 +11,9 @@ use std::path::{Path, PathBuf};
 pub struct VirtualNode {
     pub name: String,
     pub class_name: String,
+    /// Identifies the node when a property of another node points to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,6 +33,7 @@ impl VirtualNode {
         Self {
             name: name.into(),
             class_name: class_name.into(),
+            referent: None,
             source: None,
             source_path: None,
             properties: BTreeMap::new(),
@@ -258,6 +263,13 @@ fn is_vendor_node_name(name: &str) -> bool {
 pub fn discover_dom_spec_modules(root: &VirtualNode) -> Vec<DomScriptEntry> {
     let mut out = Vec::new();
     collect_dom_script_modules(root, ".spec", &mut out);
+    let mut tests = Vec::new();
+    collect_dom_script_modules(root, ".test", &mut tests);
+    out.extend(
+        tests
+            .into_iter()
+            .filter(|entry| is_jest_test(&entry.source)),
+    );
     out.sort_by(|a, b| a.source_path.cmp(&b.source_path));
     out
 }

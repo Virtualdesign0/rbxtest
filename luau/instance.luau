@@ -1,90 +1,70 @@
-return function(Signal, DataTypes, scheduler)
-	local CLASS_PARENTS = {
-		ModuleScript = "LuaSourceContainer",
-		Script = "BaseScript",
-		LocalScript = "Script",
-		BaseScript = "LuaSourceContainer",
-		LuaSourceContainer = "Instance",
-		IntValue = "ValueBase",
-		NumberValue = "ValueBase",
-		StringValue = "ValueBase",
-		BoolValue = "ValueBase",
-		ObjectValue = "ValueBase",
-		Color3Value = "ValueBase",
-		Vector3Value = "ValueBase",
-		CFrameValue = "ValueBase",
-		ValueBase = "Instance",
-		Part = "BasePart",
-		MeshPart = "BasePart",
-		UnionOperation = "BasePart",
-		Seat = "BasePart",
-		SpawnLocation = "BasePart",
-		WedgePart = "BasePart",
-		TrussPart = "BasePart",
-		BasePart = "PVInstance",
-		Model = "PVInstance",
-		WorldModel = "PVInstance",
-		Workspace = "WorldRoot",
-		WorldRoot = "Model",
-		PVInstance = "Instance",
-		Frame = "GuiObject",
-		TextLabel = "GuiObject",
-		TextButton = "GuiButton",
-		ImageLabel = "GuiObject",
-		ImageButton = "GuiButton",
-		ScrollingFrame = "GuiObject",
-		TextBox = "GuiObject",
-		GuiButton = "GuiObject",
-		GuiObject = "GuiBase2d",
-		ScreenGui = "LayerCollector",
-		BillboardGui = "LayerCollector",
-		SurfaceGui = "LayerCollector",
-		LayerCollector = "GuiBase2d",
-		PlayerGui = "BasePlayerGui",
-		BasePlayerGui = "Instance",
-		GuiBase2d = "GuiBase",
-		GuiBase = "Instance",
-		UIListLayout = "UIGridStyleLayout",
-		UIGridLayout = "UIGridStyleLayout",
-		UIGridStyleLayout = "UILayout",
-		UILayout = "UIBase",
-		UIPadding = "UIComponent",
-		UIScale = "UIComponent",
-		UICorner = "UIComponent",
-		UIStroke = "UIComponent",
-		UIComponent = "UIBase",
-		UIBase = "Instance",
-		PointLight = "Light",
-		SpotLight = "Light",
-		SurfaceLight = "Light",
-		Light = "Instance",
-		Decal = "FaceInstance",
-		Texture = "FaceInstance",
-		FaceInstance = "Instance",
-		Tool = "BackpackItem",
-		HopperBin = "BackpackItem",
-		BackpackItem = "Instance",
-		Motor6D = "JointInstance",
-		Weld = "JointInstance",
-		JointInstance = "Instance",
-		BallSocketConstraint = "Constraint",
-		HingeConstraint = "Constraint",
-		WeldConstraint = "Instance",
-		Constraint = "Instance",
-		UnreliableRemoteEvent = "BaseRemoteEvent",
-		RemoteEvent = "BaseRemoteEvent",
-		BaseRemoteEvent = "Instance",
+-- What Roblox knows about a class. Read once per class and member, and shared by all sandboxes.
+local classCache = {}
+
+return function(Signal, DataTypes, scheduler, host, queryDescendants)
+	-- Classes whose instances start with another name than their class.
+	local DEFAULT_NAMES = {
+		BlockMesh = "Mesh",
+		CornerWedgePart = "CornerWedge",
+		CylinderMesh = "Mesh",
+		FileMesh = "Mesh",
+		SpecialMesh = "Mesh",
+		TrussPart = "Truss",
+		WedgePart = "Wedge",
 	}
 
-	local VALUE_DEFAULTS = {
-		IntValue = 0,
-		NumberValue = 0,
-		StringValue = "",
-		BoolValue = false,
-		Color3Value = DataTypes.Color3.new(0, 0, 0),
-		Vector3Value = DataTypes.Vector3.zero,
-		CFrameValue = DataTypes.CFrame.identity,
+	local function classInfo(className)
+		local info = classCache[className]
+		if info == nil then
+			local found = host.classInfo(className)
+			info = {
+				known = found ~= nil,
+				isService = found ~= nil and found.isService,
+				isAbstract = found ~= nil and found.isAbstract,
+				ancestors = {},
+				members = {},
+			}
+			for _, ancestor in ipairs(if found then found.ancestors else {}) do
+				info.ancestors[ancestor] = true
+			end
+			classCache[className] = info
+		end
+		return info
+	end
+
+	-- For properties that are never saved, so that the class data has no default for them.
+	local ZERO_VALUES = {
+		boolean = false,
+		number = 0,
+		integer = 0,
+		string = "",
+		CFrame = DataTypes.CFrame.identity,
+		UDim2 = DataTypes.UDim2.new(),
+		Vector2 = DataTypes.Vector2.zero,
+		Vector3 = DataTypes.Vector3.zero,
 	}
+
+	local NOT_A_MEMBER = {}
+	local function classMember(className, key)
+		if type(key) ~= "string" then
+			return nil
+		end
+		local members = classInfo(className).members
+		local member = members[key]
+		if member == nil then
+			local kind, typeName, default = host.classMember(className, key)
+			if kind == nil then
+				member = NOT_A_MEMBER
+			elseif kind == "Alias" then
+				member = { kind = kind, name = typeName }
+			else
+				local value = DataTypes.deserialize(default)
+				member = { kind = kind, typeName = typeName, default = if value == nil then ZERO_VALUES[typeName] else value }
+			end
+			members[key] = member
+		end
+		return if member == NOT_A_MEMBER then nil else member
+	end
 
 	local InstanceModule = {}
 	local collectionHook = nil
@@ -100,29 +80,132 @@ return function(Signal, DataTypes, scheduler)
 		playerFinderHook = hook
 	end
 
+	-- See classes.luau.
+	local classRules = { methods = {}, getters = {}, setters = {} }
+	local rulesOf = {}
+
+	function InstanceModule.setClassRules(rules)
+		classRules = rules
+	end
+
+	local function rulesFor(className)
+		local found = rulesOf[className]
+		if found == nil then
+			found = { methods = {}, getters = {}, setters = {} }
+			for kind, rules in found do
+				for name, members in classRules[kind] do
+					if classInfo(className).ancestors[name] then
+						for key, member in members do
+							rules[key] = member
+						end
+					end
+				end
+				for key, member in classRules[kind][className] or {} do
+					rules[key] = member
+				end
+			end
+			rulesOf[className] = found
+		end
+		return found
+	end
+
 	function InstanceModule.setLocalPlayerFinder(hook)
 		localPlayerHook = hook
 	end
 
 	local function isA(className, target)
-		if className == target or target == "Instance" then
-			return true
-		end
-		local cur = CLASS_PARENTS[className]
-		while cur do
-			if cur == target then
-				return true
+		return className == target or target == "Instance" or classInfo(className).ancestors[target] == true
+	end
+
+	function InstanceModule.isKnownClass(className)
+		return classInfo(className).known
+	end
+
+	function InstanceModule.isService(className)
+		return classInfo(className).isService
+	end
+
+	local function describeInstance(inst)
+		local state = rawget(inst, "_state")
+		local path = if state.className == "DataModel" then state.name else inst:GetFullName()
+		return state.className .. ' "' .. path .. '"'
+	end
+
+	local function notAMember(inst, key, level)
+		error(tostring(key) .. " is not a valid member of " .. describeInstance(inst), level + 1)
+	end
+
+	-- Turns a value into what Roblox stores for this property type, or raises the error Roblox gives.
+	local function convertValue(typeName, key, value)
+		local actual = DataTypes.typeof(value)
+		if typeName == actual then
+			return value
+		elseif typeName == "number" or typeName == "integer" then
+			local number = if actual == "number" or actual == "string" then tonumber(value) else nil
+			if number ~= nil then
+				-- `math.round` rounds a half away from zero, as Roblox does here.
+				return if typeName == "integer" then math.round(number) else number
 			end
-			cur = CLASS_PARENTS[cur]
+			typeName = "number"
+		elseif typeName == "boolean" then
+			if value == nil then
+				return false
+			elseif actual == "number" then
+				return value
+			end
+		elseif typeName == "string" then
+			if actual == "number" then
+				return tostring(value)
+			end
+		elseif typeName == "Instance" then
+			if value == nil then
+				return nil
+			end
+		elseif string.sub(typeName, 1, 5) == "Enum." then
+			local enum = DataTypes.Enum[string.sub(typeName, 6)]
+			local item = nil
+			if actual == "EnumItem" and value.EnumType == enum then
+				item = value
+			elseif actual == "string" then
+				item = enum:FromName(value)
+			elseif actual == "number" then
+				item = enum:FromValue(value)
+			end
+			if item ~= nil then
+				return item
+			end
+			error(
+				string.format("Unable to assign property %s. %s expected, got %s", key, typeName, tostring(value)),
+				3
+			)
+		elseif
+			DataTypes[typeName] == nil
+			-- These can be nil or come in several forms.
+			or typeName == "PhysicalProperties"
+			or typeName == "Content"
+		then
+			return value
 		end
-		return false
+		error(string.format("Unable to assign property %s. %s expected, got %s", key, typeName, actual), 3)
+	end
+
+	-- Methods that take a name also take a number, but not nil.
+	local function toName(value)
+		if type(value) == "string" then
+			return value
+		elseif value == nil then
+			error("Argument 1 missing or nil", 0)
+		elseif type(value) == "number" then
+			return tostring(value)
+		end
+		error("invalid argument #1 (string expected, got " .. DataTypes.typeof(value) .. ")", 0)
 	end
 
 	local InstanceMethods = {}
 
 	function InstanceMethods:IsA(className)
 		local state = rawget(self, "_state")
-		return isA(state.className, className)
+		return isA(state.className, toName(className))
 	end
 
 	function InstanceMethods:GetChildren()
@@ -144,8 +227,8 @@ return function(Signal, DataTypes, scheduler)
 		return out
 	end
 
-	function InstanceMethods:FindFirstChild(name, recursive)
-		local children = rawget(self, "_state").children
+	local function findChild(inst, name, recursive)
+		local children = rawget(inst, "_state").children
 		for i = 1, #children do
 			if rawget(children[i], "_state").name == name then
 				return children[i]
@@ -153,7 +236,7 @@ return function(Signal, DataTypes, scheduler)
 		end
 		if recursive then
 			for i = 1, #children do
-				local found = children[i]:FindFirstChild(name, true)
+				local found = findChild(children[i], name, true)
 				if found then
 					return found
 				end
@@ -162,7 +245,12 @@ return function(Signal, DataTypes, scheduler)
 		return nil
 	end
 
+	function InstanceMethods:FindFirstChild(name, recursive)
+		return findChild(self, toName(name), recursive)
+	end
+
 	function InstanceMethods:FindFirstChildOfClass(className)
+		className = toName(className)
 		local children = rawget(self, "_state").children
 		for i = 1, #children do
 			if rawget(children[i], "_state").className == className then
@@ -173,6 +261,7 @@ return function(Signal, DataTypes, scheduler)
 	end
 
 	function InstanceMethods:FindFirstChildWhichIsA(className, recursive)
+		className = toName(className)
 		local children = rawget(self, "_state").children
 		for i = 1, #children do
 			if children[i]:IsA(className) then
@@ -191,6 +280,7 @@ return function(Signal, DataTypes, scheduler)
 	end
 
 	function InstanceMethods:FindFirstAncestor(name)
+		name = toName(name)
 		local cur = rawget(self, "_state").parent
 		while cur do
 			if rawget(cur, "_state").name == name then
@@ -202,6 +292,7 @@ return function(Signal, DataTypes, scheduler)
 	end
 
 	function InstanceMethods:FindFirstAncestorOfClass(className)
+		className = toName(className)
 		local cur = rawget(self, "_state").parent
 		while cur do
 			if rawget(cur, "_state").className == className then
@@ -213,6 +304,7 @@ return function(Signal, DataTypes, scheduler)
 	end
 
 	function InstanceMethods:FindFirstAncestorWhichIsA(className)
+		className = toName(className)
 		local cur = rawget(self, "_state").parent
 		while cur do
 			if cur:IsA(className) then
@@ -224,7 +316,8 @@ return function(Signal, DataTypes, scheduler)
 	end
 
 	function InstanceMethods:WaitForChild(name, timeout)
-		local existing = self:FindFirstChild(name)
+		name = toName(name)
+		local existing = findChild(self, name)
 		if existing then
 			return existing
 		end
@@ -294,58 +387,118 @@ return function(Signal, DataTypes, scheduler)
 		return table.concat(parts, ".")
 	end
 
+	function InstanceMethods:GetActor()
+		return if isA(rawget(self, "_state").className, "Actor") then self else self:FindFirstAncestorWhichIsA("Actor")
+	end
+
+	function InstanceMethods:QueryDescendants(selector)
+		return queryDescendants(self, toName(selector))
+	end
+
 	function InstanceMethods:GetDebugId()
 		return rawget(self, "_state").debugId
 	end
 
-	function InstanceMethods:GetPivot()
-		local st = rawget(self, "_state")
-		if st.props.CFrame ~= nil then
-			return st.props.CFrame
+	-- The smallest box around the parts of a model, turned like `rotation`. Nil without parts.
+	local function boxAround(model, rotation)
+		local low, high = nil, nil
+		for _, part in model:GetDescendants() do
+			if isA(rawget(part, "_state").className, "BasePart") then
+				local cf = rotation:ToObjectSpace(part.CFrame)
+				local half = part.Size / 2
+				local reach = cf.XVector:Abs() * half.X + cf.YVector:Abs() * half.Y + cf.ZVector:Abs() * half.Z
+				low = if low then low:Min(cf.Position - reach) else cf.Position - reach
+				high = if high then high:Max(cf.Position + reach) else cf.Position + reach
+			end
 		end
-		if st.props.WorldPivot ~= nil then
-			return st.props.WorldPivot
+		if low == nil then
+			return nil, nil
 		end
-		if st.props.PrimaryPart ~= nil then
-			return st.props.PrimaryPart:GetPivot()
-		end
-		local part = self:FindFirstChildWhichIsA("BasePart", true)
-		if part then
-			return part:GetPivot()
-		end
-		return DataTypes.CFrame.identity
+		return rotation * DataTypes.CFrame.new((low + high) / 2), high - low
 	end
 
-	function InstanceMethods:PivotTo(targetCf)
+	function InstanceMethods:GetPivot()
 		local st = rawget(self, "_state")
 		if isA(st.className, "BasePart") then
-			st.props.CFrame = targetCf
-			st.props.Position = targetCf.Position
+			return self.CFrame * self.PivotOffset
+		elseif st.props.PrimaryPart ~= nil then
+			return st.props.PrimaryPart:GetPivot()
+		elseif st.props.WorldPivot ~= nil then
+			return st.props.WorldPivot
+		end
+		return boxAround(self, DataTypes.CFrame.identity) or DataTypes.CFrame.identity
+	end
+
+	function InstanceMethods:PivotTo(target)
+		local st = rawget(self, "_state")
+		if isA(st.className, "BasePart") then
+			local cf = target * self.PivotOffset:Inverse()
+			st.props.CFrame = cf
+			st.props.Position = cf.Position
 			return
 		end
-		local oldPivot = self:GetPivot()
-		st.props.WorldPivot = targetCf
-		local delta = targetCf * oldPivot:Inverse()
-		for _, desc in ipairs(self:GetDescendants()) do
-			if desc:IsA("BasePart") then
-				local dSt = rawget(desc, "_state")
-				local nextCf = delta * (dSt.props.CFrame or DataTypes.CFrame.identity)
-				dSt.props.CFrame = nextCf
-				dSt.props.Position = nextCf.Position
+		local delta = target * self:GetPivot():Inverse()
+		st.props.WorldPivot = target
+		for _, desc in self:GetDescendants() do
+			local child = rawget(desc, "_state")
+			if isA(child.className, "BasePart") then
+				local cf = delta * desc.CFrame
+				child.props.CFrame = cf
+				child.props.Position = cf.Position
+			elseif child.props.WorldPivot ~= nil then
+				child.props.WorldPivot = delta * child.props.WorldPivot
 			end
 		end
 	end
 
+	local function boxRotation(model)
+		local primary = rawget(model, "_state").props.PrimaryPart
+		return if primary then primary.CFrame.Rotation else DataTypes.CFrame.identity
+	end
+
 	function InstanceMethods:GetBoundingBox()
-		return self:GetPivot(), DataTypes.Vector3.new(4, 4, 4)
+		local center, size = boxAround(self, boxRotation(self))
+		if center == nil then
+			return self:GetPivot(), DataTypes.Vector3.zero
+		end
+		return center, size
 	end
 
 	function InstanceMethods:GetExtentsSize()
-		return DataTypes.Vector3.new(4, 4, 4)
+		local _, size = boxAround(self, boxRotation(self))
+		return size or DataTypes.Vector3.zero
 	end
+
+	local ATTRIBUTE_TYPES = {
+		["nil"] = true,
+		string = true,
+		boolean = true,
+		number = true,
+		BrickColor = true,
+		CFrame = true,
+		Color3 = true,
+		ColorSequence = true,
+		EnumItem = true,
+		Font = true,
+		NumberRange = true,
+		NumberSequence = true,
+		Rect = true,
+		UDim = true,
+		UDim2 = true,
+		Vector2 = true,
+		Vector3 = true,
+	}
 
 	function InstanceMethods:SetAttribute(key, value)
 		local state = rawget(self, "_state")
+		local typeName = DataTypes.typeof(value)
+		if not ATTRIBUTE_TYPES[typeName] then
+			error(typeName .. " is not a supported attribute type", 2)
+		elseif type(key) ~= "string" or #key > 100 or string.find(key, "^[%w_%-%./]+$") == nil then
+			error('"' .. tostring(key) .. '" is not a valid attribute name', 2)
+		elseif state.attributes[key] == value then
+			return
+		end
 		state.attributes[key] = value
 		state.attributeChanged:Fire(key)
 		local specific = state.attrSignals[key]
@@ -355,7 +508,7 @@ return function(Signal, DataTypes, scheduler)
 	end
 
 	function InstanceMethods:GetAttribute(key)
-		return rawget(self, "_state").attributes[key]
+		return rawget(self, "_state").attributes[toName(key)]
 	end
 
 	function InstanceMethods:GetAttributes()
@@ -372,13 +525,43 @@ return function(Signal, DataTypes, scheduler)
 
 	function InstanceMethods:GetPropertyChangedSignal(propName)
 		local state = rawget(self, "_state")
+		if host.strictInstances and classInfo(state.className).known and state.props[propName] == nil then
+			local member = classMember(state.className, propName)
+			if member == nil or member.kind ~= "Property" then
+				error(tostring(propName) .. " is not a valid property name.", 2)
+			end
+		end
 		if not state.propSignals[propName] then
 			state.propSignals[propName] = Signal.new()
 		end
 		return state.propSignals[propName]
 	end
 
+	local function needProperty(inst, key)
+		local className = rawget(inst, "_state").className
+		local member = classMember(className, key)
+		if member == nil or member.kind ~= "Property" then
+			error(tostring(key) .. " is not a valid property name.", 0)
+		end
+		return member
+	end
+
+	function InstanceMethods:IsPropertyModified(key)
+		return self[key] ~= needProperty(self, key).default
+	end
+
+	function InstanceMethods:ResetPropertyToDefault(key)
+		self[key] = needProperty(self, key).default
+	end
+
+	-- Style sheets have no effect in rbxtest.
+	function InstanceMethods:GetStyled(key)
+		return self[key]
+	end
+	InstanceMethods.GetStyledPropertyChangedSignal = InstanceMethods.GetPropertyChangedSignal
+
 	function InstanceMethods:AddTag(tag)
+		tag = toName(tag)
 		if collectionHook then
 			collectionHook:AddTag(self, tag)
 		else
@@ -387,6 +570,7 @@ return function(Signal, DataTypes, scheduler)
 	end
 
 	function InstanceMethods:RemoveTag(tag)
+		tag = toName(tag)
 		if collectionHook then
 			collectionHook:RemoveTag(self, tag)
 		else
@@ -395,7 +579,7 @@ return function(Signal, DataTypes, scheduler)
 	end
 
 	function InstanceMethods:HasTag(tag)
-		return rawget(self, "_state").tags[tag] == true
+		return rawget(self, "_state").tags[toName(tag)] == true
 	end
 
 	function InstanceMethods:GetTags()
@@ -410,6 +594,14 @@ return function(Signal, DataTypes, scheduler)
 		local children = self:GetChildren()
 		for i = 1, #children do
 			children[i]:Destroy()
+		end
+	end
+
+	function InstanceMethods:Remove()
+		local children = self:GetChildren()
+		self.Parent = nil
+		for i = 1, #children do
+			children[i]:Remove()
 		end
 	end
 
@@ -447,19 +639,20 @@ return function(Signal, DataTypes, scheduler)
 		end
 		table.clear(state.attrSignals)
 		for _, extra in pairs(state.extras) do
-			if type(extra) == "table" and getmetatable(extra) ~= nil and rawget(getmetatable(extra), "__rbxtype") == "RBXScriptSignal" then
+			if DataTypes.typeof(extra) == "RBXScriptSignal" then
 				extra:Destroy()
 			end
 		end
 	end
 
-	function InstanceMethods:Clone()
+	local function cloneTree(self, clones)
 		local state = rawget(self, "_state")
 		if state.props.Archivable == false then
 			return nil
 		end
 		local copy = InstanceModule.new(state.className)
 		local copyState = rawget(copy, "_state")
+		clones[self] = copy
 		copyState.name = state.name
 		copyState.source = state.source
 		copyState.sourcePath = state.sourcePath
@@ -473,9 +666,24 @@ return function(Signal, DataTypes, scheduler)
 			copy:AddTag(tag)
 		end
 		for i = 1, #state.children do
-			local clonedChild = state.children[i]:Clone()
+			local clonedChild = cloneTree(state.children[i], clones)
 			if clonedChild ~= nil then
 				clonedChild.Parent = copy
+			end
+		end
+		return copy
+	end
+
+	function InstanceMethods:Clone()
+		local clones = {}
+		local copy = cloneTree(self, clones)
+		-- A property that points into the cloned tree, such as PrimaryPart, points to the clone.
+		for _, clone in pairs(clones) do
+			local props = rawget(clone, "_state").props
+			for key, value in pairs(props) do
+				if type(value) == "table" and clones[value] ~= nil then
+					props[key] = clones[value]
+				end
 			end
 		end
 		return copy
@@ -545,6 +753,80 @@ return function(Signal, DataTypes, scheduler)
 		end
 	end
 
+	-- Old names that still work.
+	for old, new in
+		{
+			children = "GetChildren",
+			getChildren = "GetChildren",
+			isA = "IsA",
+			clone = "Clone",
+			destroy = "Destroy",
+			remove = "Remove",
+			findFirstChild = "FindFirstChild",
+			isDescendantOf = "IsDescendantOf",
+		}
+	do
+		InstanceMethods[old] = InstanceMethods[new]
+	end
+
+	local function setParent(self, state, value)
+		if value ~= nil and (type(value) ~= "table" or rawget(value, "_state") == nil) then
+			error("Unable to assign property Parent. Instance expected, got " .. DataTypes.typeof(value), 0)
+		elseif state.destroyed and value ~= nil then
+			error(
+				"The Parent property of "
+					.. state.name
+					.. " is locked, current parent: NULL, new parent "
+					.. tostring(value),
+				0
+			)
+		elseif value == self then
+			error("Attempt to set " .. self:GetFullName() .. " as its own parent", 0)
+		elseif value ~= nil and #state.children > 0 and self:IsAncestorOf(value) then
+			error(
+				string.format(
+					"Attempt to set parent of %s to %s would result in circular reference",
+					self:GetFullName(),
+					value:GetFullName()
+				),
+				0
+			)
+		end
+		local oldParent = state.parent
+		if oldParent == value then
+			return
+		end
+		local wasInGame = isInDataModel(self)
+		if oldParent then
+			local oldChildren = rawget(oldParent, "_state").children
+			for i = 1, #oldChildren do
+				if oldChildren[i] == self then
+					table.remove(oldChildren, i)
+					break
+				end
+			end
+			rawget(oldParent, "_state").childRemoved:Fire(self)
+			fireSubtreeDescendantRemoved(oldParent, self)
+		end
+		state.parent = value
+		if value then
+			table.insert(rawget(value, "_state").children, self)
+			rawget(value, "_state").childAdded:Fire(self)
+			fireSubtreeDescendantAdded(value, self)
+		end
+		fireAncestry(self, self, value)
+		local nowInGame = isInDataModel(self)
+		if wasInGame ~= nowInGame then
+			notifyCollectionSubtree(self, nowInGame)
+		end
+		state.changed:Fire("Parent")
+		if state.propSignals.Parent then
+			state.propSignals.Parent:Fire()
+		end
+	end
+
+	local MAX_NAME_LENGTH = 100
+
 	local InstanceMT = {
 		__rbxtype = "Instance",
 		__tostring = function(self)
@@ -586,6 +868,12 @@ return function(Signal, DataTypes, scheduler)
 					return worldCf.Position
 				end
 				return worldCf
+			elseif
+				(key == "Orientation" or key == "Rotation")
+				and (isA(state.className, "BasePart") or state.className == "Attachment")
+			then
+				local x, y, z = (state.props.CFrame or DataTypes.CFrame.identity):ToOrientation()
+				return DataTypes.Vector3.new(math.deg(x), math.deg(y), math.deg(z))
 			end
 
 			local custom = state.extras[key]
@@ -598,9 +886,27 @@ return function(Signal, DataTypes, scheduler)
 				return prop
 			end
 
-			local method = InstanceMethods[key]
+			local method = InstanceMethods[key] or rulesFor(state.className).methods[key]
 			if method ~= nil then
 				return method
+			end
+
+			-- A member of the class wins over a child with the same name.
+			local member = classMember(state.className, key)
+			if member ~= nil then
+				if member.kind == "Property" then
+					local getter = rulesFor(state.className).getters[key]
+					return if getter then getter(self) else member.default
+				elseif member.kind == "Alias" then
+					return self[member.name]
+				elseif member.kind == "Event" then
+					-- Nothing in rbxtest fires this event, but scripts can connect to it and tests can fire it.
+					local signal = Signal.new()
+					state.extras[key] = signal
+					return signal
+				elseif member.kind == "Callback" then
+					return nil
+				end
 			end
 
 			local children = state.children
@@ -610,62 +916,68 @@ return function(Signal, DataTypes, scheduler)
 				end
 			end
 
+			if not host.strictInstances then
+				return nil
+			end
+			if member ~= nil then
+				error(
+					string.format(
+						"rbxtest does not simulate %s:%s(). Give the test its own version first: instance.%s = function(self, ...) end",
+						state.className,
+						key,
+						key
+					),
+					2
+				)
+			end
+			if classInfo(state.className).known then
+				notAMember(self, key, 2)
+			end
 			return nil
 		end,
 		__newindex = function(self, key, value)
 			local state = rawget(self, "_state")
 			if key == "Name" then
-				state.name = tostring(value)
+				local name = string.sub(convertValue("string", key, value), 1, MAX_NAME_LENGTH)
+				if name == state.name then
+					return
+				end
+				state.name = name
 				state.changed:Fire("Name")
 				if state.propSignals.Name then
 					state.propSignals.Name:Fire()
 				end
 				return
 			elseif key == "Parent" then
-				if state.destroyed and value ~= nil then
-					error(
-						"The Parent property of "
-							.. state.name
-							.. " is locked, current parent: NULL, new parent "
-							.. tostring(value),
-						2
-					)
-				end
-				local oldParent = state.parent
-				if oldParent == value then
-					return
-				end
-				local wasInGame = isInDataModel(self)
-				if oldParent then
-					local oldChildren = rawget(oldParent, "_state").children
-					for i = 1, #oldChildren do
-						if oldChildren[i] == self then
-							table.remove(oldChildren, i)
-							break
-						end
-					end
-					rawget(oldParent, "_state").childRemoved:Fire(self)
-					fireSubtreeDescendantRemoved(oldParent, self)
-				end
-				state.parent = value
-				if value then
-					table.insert(rawget(value, "_state").children, self)
-					rawget(value, "_state").childAdded:Fire(self)
-					fireSubtreeDescendantAdded(value, self)
-				end
-				fireAncestry(self, self, value)
-				local nowInGame = isInDataModel(self)
-				if wasInGame ~= nowInGame then
-					notifyCollectionSubtree(self, nowInGame)
-				end
-				state.changed:Fire("Parent")
-				if state.propSignals.Parent then
-					state.propSignals.Parent:Fire()
-				end
+				setParent(self, state, value)
 				return
+			elseif key == "ClassName" then
+				error("Unable to assign property ClassName. Property is read only", 0)
 			elseif key == "Source" then
 				state.source = tostring(value)
 				return
+			end
+
+			local member = classMember(state.className, key)
+			if member ~= nil and member.kind == "Alias" then
+				self[member.name] = value
+				return
+			elseif member ~= nil and member.kind == "Property" and host.strictInstances then
+				value = convertValue(member.typeName, key, value)
+				local current = state.props[key]
+				if current == nil then
+					current = member.default
+				end
+				if current == value then
+					return
+				end
+				local setter = rulesFor(state.className).setters[key]
+				if setter then
+					setter(self, state, value)
+					return
+				end
+			elseif member == nil and state.props[key] == nil and host.strictInstances and classInfo(state.className).known then
+				notAMember(self, key, 2)
 			end
 
 			state.props[key] = value
@@ -679,6 +991,15 @@ return function(Signal, DataTypes, scheduler)
 						value.X, value.Y, value.Z,
 						r00, r01, r02, r10, r11, r12, r20, r21, r22
 					)
+				elseif key == "Orientation" or key == "Rotation" then
+					state.props[key] = nil
+					local position = state.props.Position or DataTypes.Vector3.zero
+					state.props.CFrame = DataTypes.CFrame.new(position)
+						* DataTypes.CFrame.fromOrientation(math.rad(value.X), math.rad(value.Y), math.rad(value.Z))
+				elseif key == "BrickColor" then
+					state.props.Color = value.Color
+				elseif key == "Color" then
+					state.props.BrickColor = DataTypes.BrickColor.new(value)
 				elseif state.className == "Attachment" and key == "WorldCFrame" and value ~= nil then
 					local parent = state.parent
 					local localCf = if parent and parent:IsA("BasePart")
@@ -737,42 +1058,11 @@ return function(Signal, DataTypes, scheduler)
 
 	local function attachBuiltins(inst, className)
 		local state = rawget(inst, "_state")
-		state.props.Archivable = true
-		if VALUE_DEFAULTS[className] ~= nil then
-			state.props.Value = VALUE_DEFAULTS[className]
-		end
 
-		if isA(className, "Light") then
-			state.props.Enabled = true
-			state.props.Brightness = 1
-			state.props.Range = 8
-			state.props.Color = DataTypes.Color3.new(1, 1, 1)
-		elseif isA(className, "LayerCollector") then
-			state.props.Enabled = true
-			state.props.ResetOnSpawn = true
-			state.props.IgnoreGuiInset = false
-			state.props.DisplayOrder = 0
-			state.props.AbsolutePosition = DataTypes.Vector2.zero
+		if isA(className, "LayerCollector") then
 			state.props.AbsoluteSize = DataTypes.Vector2.new(1920, 1080)
-			state.props.AbsoluteRotation = 0
 		elseif isA(className, "GuiObject") then
-			state.props.Visible = true
-			state.props.Active = false
-			state.props.Selectable = isA(className, "GuiButton") or className == "TextBox"
-			state.props.ClipsDescendants = false
-			state.props.ZIndex = 1
-			state.props.LayoutOrder = 0
-			state.props.Position = DataTypes.UDim2.new()
-			state.props.Size = DataTypes.UDim2.new()
-			state.props.AnchorPoint = DataTypes.Vector2.zero
-			state.props.Rotation = 0
-			state.props.AbsolutePosition = DataTypes.Vector2.zero
 			state.props.AbsoluteSize = DataTypes.Vector2.new(100, 100)
-			state.props.AbsoluteRotation = 0
-			state.props.BackgroundColor3 = DataTypes.Color3.new(1, 1, 1)
-			state.props.BackgroundTransparency = 0
-			state.props.BorderSizePixel = 1
-			state.props.BorderColor3 = DataTypes.Color3.new(0, 0, 0)
 			state.extras.InputBegan = Signal.new()
 			state.extras.InputEnded = Signal.new()
 			state.extras.InputChanged = Signal.new()
@@ -791,61 +1081,19 @@ return function(Signal, DataTypes, scheduler)
 				state.extras.MouseButton2Up = Signal.new()
 			end
 			if className == "TextLabel" or className == "TextButton" or className == "TextBox" then
-				state.props.Text = ""
-				state.props.TextSize = 14
-				state.props.TextTransparency = 0
-				state.props.TextColor3 = DataTypes.Color3.new(0, 0, 0)
-				state.props.TextBounds = DataTypes.Vector2.zero
 				state.props.TextFits = true
-				state.props.TextScaled = false
-				state.props.TextWrapped = false
-				state.props.RichText = false
 				if className == "TextBox" then
 					state.extras.FocusLost = Signal.new()
 					state.extras.Focused = Signal.new()
 				end
-			elseif className == "ImageLabel" or className == "ImageButton" then
-				state.props.Image = ""
-				state.props.ImageColor3 = DataTypes.Color3.new(1, 1, 1)
-				state.props.ImageTransparency = 0
-				state.props.ImageRectOffset = DataTypes.Vector2.zero
-				state.props.ImageRectSize = DataTypes.Vector2.zero
 			elseif className == "ScrollingFrame" then
-				state.props.CanvasPosition = DataTypes.Vector2.zero
-				state.props.CanvasSize = DataTypes.UDim2.new(0, 0, 2, 0)
 				state.props.AbsoluteCanvasSize = DataTypes.Vector2.new(100, 200)
 				state.props.AbsoluteWindowSize = DataTypes.Vector2.new(100, 100)
 			end
-		elseif className == "UIListLayout" then
-			state.props.Padding = DataTypes.UDim.new(0, 0)
-			state.props.FillDirection = DataTypes.Enum.FillDirection.Vertical
-			state.props.HorizontalAlignment = DataTypes.Enum.HorizontalAlignment.Left
-			state.props.VerticalAlignment = DataTypes.Enum.VerticalAlignment.Top
-			state.props.SortOrder = DataTypes.Enum.SortOrder.LayoutOrder
-			state.props.AbsoluteContentSize = DataTypes.Vector2.zero
-		elseif className == "UIPadding" then
-			state.props.PaddingTop = DataTypes.UDim.new(0, 0)
-			state.props.PaddingBottom = DataTypes.UDim.new(0, 0)
-			state.props.PaddingLeft = DataTypes.UDim.new(0, 0)
-			state.props.PaddingRight = DataTypes.UDim.new(0, 0)
-		elseif className == "UIScale" then
-			state.props.Scale = 1
 		elseif className == "UICorner" then
 			state.props.CornerRadius = DataTypes.UDim.new(0, 8)
-		elseif className == "UIStroke" then
-			state.props.Thickness = 1
-			state.props.Transparency = 0
-			state.props.Color = DataTypes.Color3.new(0, 0, 0)
-			state.props.Enabled = true
 		elseif className == "Sound" then
-			state.props.SoundId = ""
-			state.props.Volume = 0.5
-			state.props.PlaybackSpeed = 1
-			state.props.TimePosition = 0
-			state.props.TimeLength = 0
 			state.props.IsLoaded = true
-			state.props.IsPlaying = false
-			state.props.Looped = false
 			state.extras.Ended = Signal.new()
 			state.extras.Loaded = Signal.new()
 			state.extras.Played = Signal.new()
@@ -867,24 +1115,12 @@ return function(Signal, DataTypes, scheduler)
 			state.extras.Resume = function(self)
 				rawget(self, "_state").props.IsPlaying = true
 			end
-		elseif isA(className, "FaceInstance") then
-			state.props.Transparency = 0
 		elseif className == "ParticleEmitter" then
-			state.props.Enabled = true
-			state.props.Rate = 20
 			state.extras.Emit = function() end
 			state.extras.Clear = function() end
 		elseif className == "Trail" then
-			state.props.Enabled = true
 			state.extras.Clear = function() end
-		elseif className == "Beam" or className == "Highlight" then
-			state.props.Enabled = true
 		elseif className == "ProximityPrompt" then
-			state.props.Enabled = true
-			state.props.ActionText = "Interact"
-			state.props.ObjectText = ""
-			state.props.MaxActivationDistance = 10
-			state.props.HoldDuration = 0
 			state.extras.Triggered = Signal.new()
 			state.extras.TriggerEnded = Signal.new()
 			state.extras.PromptButtonHoldBegan = Signal.new()
@@ -892,31 +1128,13 @@ return function(Signal, DataTypes, scheduler)
 			state.extras.PromptShown = Signal.new()
 			state.extras.PromptHidden = Signal.new()
 		elseif className == "Tool" then
-			state.props.Enabled = true
-			state.props.CanBeDropped = true
-			state.props.RequiresHandle = true
 			state.extras.Equipped = Signal.new()
 			state.extras.Unequipped = Signal.new()
 			state.extras.Activated = Signal.new()
 			state.extras.Deactivated = Signal.new()
-		elseif isA(className, "JointInstance") then
+		elseif className == "WeldConstraint" then
 			state.props.Enabled = true
-			state.props.Part0 = nil
-			state.props.Part1 = nil
-			state.props.C0 = DataTypes.CFrame.identity
-			state.props.C1 = DataTypes.CFrame.identity
-		elseif isA(className, "Constraint") or className == "WeldConstraint" then
-			state.props.Enabled = true
-		elseif className == "Attachment" then
-			state.props.CFrame = DataTypes.CFrame.identity
-			state.props.Position = DataTypes.Vector3.zero
-		elseif className == "InputContext" then
-			state.props.Enabled = true
-			state.props.Priority = 1000
-			state.props.Sink = false
 		elseif className == "InputAction" then
-			state.props.Enabled = true
-			state.props.Type = DataTypes.Enum.InputActionType.Bool
 			local currentState = false
 			local pressedSig = Signal.new()
 			local releasedSig = Signal.new()
@@ -937,25 +1155,52 @@ return function(Signal, DataTypes, scheduler)
 				end
 			end
 		elseif className == "InputBinding" then
-			state.props.KeyCode = DataTypes.Enum.KeyCode.Unknown
-			state.props.Scale = 1
-			state.props.ResponseThreshold = 0.5
-			state.props.PressedThreshold = 0.5
-			state.props.ReleasedThreshold = 0.2
 			state.extras.Fire = function(self, nextState)
 				local parent = rawget(self, "_state").parent
 				if parent and parent.ClassName == "InputAction" and parent.Fire then
 					parent:Fire(nextState)
 				end
 			end
-		elseif className == "LocalScript" then
-			state.props.RunContext = DataTypes.Enum.RunContext.Client
+		elseif className == "LocalScript" or className == "Script" then
 			state.props.Enabled = true
-			state.props.Disabled = false
-		elseif className == "Script" then
-			state.props.RunContext = DataTypes.Enum.RunContext.Legacy
-			state.props.Enabled = true
-			state.props.Disabled = false
+		end
+
+		-- Tables cross a remote or bindable as copies: without metatables, with string keys next to
+		-- no list part, and over a remote without functions.
+		local function copyArguments(keepFunctions, ...)
+			local seen = {}
+			local function copy(value)
+				local kind = type(value)
+				if kind == "function" or kind == "thread" or (kind == "table" and rawget(value, "_isMock")) then
+					return if keepFunctions then value else nil
+				elseif kind ~= "table" then
+					return value
+				end
+				if DataTypes.typeof(value) ~= "table" then
+					return value
+				elseif seen[value] then
+					error("tables cannot be cyclic", 0)
+				end
+				seen[value] = true
+				local out = {}
+				local length = #value
+				if length > 0 then
+					for i = 1, length do
+						out[i] = copy(value[i])
+					end
+				else
+					for k, v in next, value do
+						out[if type(k) == "string" then k else tostring(k)] = copy(v)
+					end
+				end
+				seen[value] = nil
+				return out
+			end
+			local args = table.pack(...)
+			for i = 1, args.n do
+				args[i] = copy(args[i])
+			end
+			return table.unpack(args, 1, args.n)
 		end
 
 		if className == "RemoteEvent" or className == "UnreliableRemoteEvent" then
@@ -1009,22 +1254,22 @@ return function(Signal, DataTypes, scheduler)
 			state.extras.FireServer = function(_, ...)
 				local sender = if localPlayerHook then localPlayerHook() else nil
 				push(serverCalls, makeRecord(sender, false, ...))
-				onServerEvent:Fire(sender, ...)
+				onServerEvent:Fire(sender, copyArguments(false, ...))
 			end
 
 			state.extras.FireFromClient = function(_, player, ...)
 				push(serverCalls, makeRecord(player, false, ...))
-				onServerEvent:Fire(player, ...)
+				onServerEvent:Fire(player, copyArguments(false, ...))
 			end
 
 			state.extras.FireClient = function(_, player, ...)
 				push(clientCalls, makeRecord(player, false, ...))
-				onClientEvent:Fire(...)
+				onClientEvent:Fire(copyArguments(false, ...))
 			end
 
 			state.extras.FireAllClients = function(_, ...)
 				push(clientCalls, makeRecord(nil, true, ...))
-				onClientEvent:Fire(...)
+				onClientEvent:Fire(copyArguments(false, ...))
 			end
 
 			state.extras.GetClientCalls = function(_, player)
@@ -1052,36 +1297,35 @@ return function(Signal, DataTypes, scheduler)
 			end
 		elseif className == "RemoteFunction" then
 			state.extras.InvokeFromClient = function(self, player, ...)
-				local handler = rawget(self, "_state").props.OnServerInvoke
-				assert(type(handler) == "function", "RemoteFunction.OnServerInvoke is not assigned")
-				return handler(player, ...)
+				local handler = scheduler.toFunction(rawget(self, "_state").props.OnServerInvoke)
+				assert(handler, "RemoteFunction.OnServerInvoke is not assigned")
+				return copyArguments(false, handler(player, copyArguments(false, ...)))
 			end
 
 			state.extras.InvokeServer = function(self, ...)
-				local handler = rawget(self, "_state").props.OnServerInvoke
-				assert(type(handler) == "function", "RemoteFunction.OnServerInvoke is not assigned")
-				return handler(nil, ...)
+				local handler = scheduler.toFunction(rawget(self, "_state").props.OnServerInvoke)
+				assert(handler, "RemoteFunction.OnServerInvoke is not assigned")
+				return copyArguments(false, handler(nil, copyArguments(false, ...)))
 			end
 
 			state.extras.InvokeClient = function(self, player, ...)
-				local handler = rawget(self, "_state").props.OnClientInvoke
-				assert(type(handler) == "function", "RemoteFunction.OnClientInvoke is not assigned")
-				return handler(...)
+				local handler = scheduler.toFunction(rawget(self, "_state").props.OnClientInvoke)
+				assert(handler, "RemoteFunction.OnClientInvoke is not assigned")
+				return copyArguments(false, handler(copyArguments(false, ...)))
 			end
 		elseif className == "BindableEvent" then
 			local ev = Signal.new()
 			state.extras.Event = ev
 			state.extras.Fire = function(_, ...)
-				ev:Fire(...)
+				ev:Fire(copyArguments(true, ...))
 			end
 		elseif className == "BindableFunction" then
 			state.extras.Invoke = function(self, ...)
-				local handler = rawget(self, "_state").props.OnInvoke
-				assert(type(handler) == "function", "BindableFunction.OnInvoke is not assigned")
-				return handler(...)
+				local handler = scheduler.toFunction(rawget(self, "_state").props.OnInvoke)
+				assert(handler, "BindableFunction.OnInvoke is not assigned")
+				return copyArguments(true, handler(copyArguments(true, ...)))
 			end
 		elseif className == "DataStoreOptions" then
-			state.props.AllScopes = false
 			state.extras.SetExperimentalFeatures = function() end
 		elseif className == "DataStoreGetOptions" then
 			state.props.UseCache = true
@@ -1095,9 +1339,6 @@ return function(Signal, DataTypes, scheduler)
 			end
 		elseif className == "TeleportOptions" then
 			local tpData = nil
-			state.props.ShouldReserveServer = false
-			state.props.ReservedServerAccessCode = ""
-			state.props.ServerInstanceId = ""
 			state.extras.SetTeleportData = function(_, d)
 				tpData = d
 			end
@@ -1105,25 +1346,9 @@ return function(Signal, DataTypes, scheduler)
 				return tpData
 			end
 		elseif isA(className, "BasePart") then
-			state.props.Position = DataTypes.Vector3.zero
-			state.props.CFrame = DataTypes.CFrame.identity
-			state.props.Size = DataTypes.Vector3.new(4, 1, 2)
-			state.props.Anchored = false
-			state.props.CanCollide = true
-			state.props.CanTouch = true
-			state.props.CanQuery = true
-			state.props.CollisionGroup = "Default"
-			state.props.Transparency = 0
-			state.props.LocalTransparencyModifier = 0
-			state.props.Reflectance = 0
-			state.props.Massless = false
-			state.props.CastShadow = true
-			state.props.Color = DataTypes.Color3.fromRGB(163, 162, 165)
-			state.props.AssemblyLinearVelocity = DataTypes.Vector3.zero
-			state.props.AssemblyAngularVelocity = DataTypes.Vector3.zero
 			local netOwner = nil
 			state.extras.CanSetNetworkOwnership = function(self)
-				local anchored = rawget(self, "_state").props.Anchored
+				local anchored = self.Anchored
 				return not anchored, if anchored then "Anchored" else ""
 			end
 			state.extras.SetNetworkOwner = function(_, owner)
@@ -1155,9 +1380,6 @@ return function(Signal, DataTypes, scheduler)
 				return out
 			end
 		elseif className == "Model" then
-			state.props.WorldPivot = DataTypes.CFrame.identity
-			state.props.PrimaryPart = nil
-			state.props.ModelStreamingMode = DataTypes.Enum.ModelStreamingMode.Default
 			local modelScale = 1
 			state.extras.GetScale = function()
 				return modelScale
@@ -1170,45 +1392,7 @@ return function(Signal, DataTypes, scheduler)
 			end
 		elseif className == "Humanoid" then
 			state.props.Health = 100
-			state.props.MaxHealth = 100
-			state.props.WalkSpeed = 16
-			state.props.JumpPower = 50
-			state.props.JumpHeight = 7.2
-			state.props.UseJumpPower = true
-			state.props.RigType = DataTypes.Enum.HumanoidRigType.R15
-			state.props.AutoRotate = true
-			state.props.PlatformStand = false
-			state.props.RequiresNeck = true
 			state.extras.Died = Signal.new()
-			state.extras.StateChanged = Signal.new()
-			state.extras.TakeDamage = function(self, amount)
-				local st = rawget(self, "_state")
-				local dmg = tonumber(amount) or 0
-				if dmg <= 0 then
-					return
-				end
-				local current = tonumber(st.props.Health) or 100
-				if current <= 0 then
-					return
-				end
-				local nextHealth = math.max(0, current - dmg)
-				st.props.Health = nextHealth
-				st.changed:Fire("Health")
-				if st.propSignals.Health then
-					st.propSignals.Health:Fire()
-				end
-				if nextHealth <= 0 then
-					st.extras.Died:Fire()
-				end
-			end
-			state.extras.ChangeState = function() end
-			state.extras.GetState = function()
-				return DataTypes.Enum.HumanoidStateType.Running
-			end
-			state.extras.SetStateEnabled = function() end
-			state.extras.GetStateEnabled = function()
-				return true
-			end
 			state.extras.EquipTool = function(self, tool)
 				local parentModel = rawget(self, "_state").parent
 				if parentModel and tool then
@@ -1236,7 +1420,7 @@ return function(Signal, DataTypes, scheduler)
 		nextDebugId += 1
 		local inst = setmetatable({
 			_state = {
-				name = className,
+				name = DEFAULT_NAMES[className] or if isA(className, "ValueBase") then "Value" else className,
 				className = className,
 				debugId = "inst_" .. tostring(nextDebugId),
 				parent = nil,
@@ -1269,18 +1453,64 @@ return function(Signal, DataTypes, scheduler)
 		return inst
 	end
 
+	-- `Instance.new` as scripts see it.
+	function InstanceModule.create(className, parent)
+		if
+			type(className) ~= "string"
+			or (host.strictInstances and (not classInfo(className).known or classInfo(className).isAbstract))
+		then
+			if className == nil then
+				error("Argument 1 missing or nil", 0)
+			end
+			error('Unable to create an Instance of type "' .. tostring(className) .. '"', 0)
+		end
+		return InstanceModule.new(className, parent)
+	end
+
+	-- References such as PrimaryPart can point to an instance that does not exist yet.
+	local referents = {}
+	local pendingReferences = {}
+
+	function InstanceModule.applyProperties(inst, properties)
+		local props = rawget(inst, "_state").props
+		for key, value in pairs(properties or {}) do
+			if type(value) == "table" and value.__type == "Ref" then
+				table.insert(pendingReferences, { props = props, key = key, id = value.v[1] })
+			else
+				props[key] = DataTypes.deserialize(value)
+			end
+		end
+		if props.CFrame ~= nil and isA(rawget(inst, "_state").className, "BasePart") then
+			props.Position = props.CFrame.Position
+		end
+		if props.Color ~= nil and props.BrickColor ~= nil then
+			props.BrickColor = DataTypes.BrickColor.new(props.Color)
+		end
+	end
+
+	function InstanceModule.setReferent(id, inst)
+		if id ~= nil then
+			referents[id] = inst
+		end
+	end
+
+	function InstanceModule.resolveReferences()
+		for _, pending in ipairs(pendingReferences) do
+			pending.props[pending.key] = referents[pending.id]
+		end
+		table.clear(pendingReferences)
+		table.clear(referents)
+	end
+
 	function InstanceModule.hydrateVirtualNode(node, parent)
 		local inst = InstanceModule.new(node.class_name)
+		InstanceModule.setReferent(node.referent, inst)
 		local state = rawget(inst, "_state")
 		state.name = node.name
 		state.source = node.source
 		state.sourcePath = node.source_path
 
-		if node.properties then
-			for k, v in pairs(node.properties) do
-				state.props[k] = DataTypes.deserialize(v)
-			end
-		end
+		InstanceModule.applyProperties(inst, node.properties)
 		if node.attributes then
 			for k, v in pairs(node.attributes) do
 				state.attributes[k] = DataTypes.deserialize(v)
@@ -1301,6 +1531,8 @@ return function(Signal, DataTypes, scheduler)
 		end
 		return inst
 	end
+
+	InstanceModule.isInDataModel = isInDataModel
 
 	function InstanceModule.fromExisting(existing)
 		return existing:Clone()

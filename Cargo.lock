@@ -1005,6 +1005,7 @@ name = "rbxtest"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
  "crossterm",
  "mlua",
@@ -1014,10 +1015,14 @@ dependencies = [
  "rayon",
  "rbx_binary",
  "rbx_dom_weak",
+ "rbx_reflection",
+ "rbx_reflection_database",
  "rbx_xml",
  "serde",
  "serde_json",
  "toml",
+ "unicode-normalization",
+ "unicode-segmentation",
  "walkdir",
 ]
 
@@ -1307,6 +1312,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
 name = "toml"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1364,6 +1375,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-segmentation"

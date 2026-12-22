@@ -64,9 +64,14 @@ describe("350+ Sandbox Chaos Scenarios", function()
 
 		local hexCases = { "", "#", "FFF", "FFFFFF", "#ff00aa", "ZZZZZZ", "#1234567890", "000000" }
 		for i = 1, 30 do
-			local c = Color3.fromHex(hexCases[((i - 1) % #hexCases) + 1])
-			expect(typeof(c)).toBe("Color3")
-			expect(type(c:ToHex())).toBe("string")
+			local hex = hexCases[((i - 1) % #hexCases) + 1]
+			local isValid = hex == "FFF" or hex == "FFFFFF" or hex == "#ff00aa" or hex == "000000"
+			local ok, c = pcall(Color3.fromHex, hex)
+			expect(ok).toBe(isValid)
+			if ok then
+				expect(typeof(c)).toBe("Color3")
+				expect(#c:ToHex()).toBe(6)
+			end
 			local hsv = Color3.fromHSV(nextNum() * 3 - 1, nextNum(), nextNum())
 			expect(typeof(hsv)).toBe("Color3")
 		end
@@ -155,6 +160,10 @@ describe("350+ Sandbox Chaos Scenarios", function()
 				bomb.Parent = root
 			end).toThrow("locked")
 
+			-- Only instances in the game are listed.
+			expect(#CollectionService:GetTagged("ChaosTag_" .. i)).toBe(0)
+			root.Parent = workspace
+			cloned.Parent = workspace
 			expect(#CollectionService:GetTagged("ChaosTag_" .. i)).toBe(2)
 			root:Destroy()
 			expect(#CollectionService:GetTagged("ChaosTag_" .. i)).toBe(1)

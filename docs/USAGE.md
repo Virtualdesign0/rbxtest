@@ -8,7 +8,7 @@ When you run `rbxtest`, it scans the target folder (or walks up from a single fi
 
 - `default.project.json`, any `*.project.json`, or a `.rbxl`/`.rbxlx` file (override with `-p` / `--project`).
 - `.luaurc` require aliases and `pesde.toml` package directories (`roblox_packages`, `roblox_server_packages`, `luau_packages`, `lune_packages`).
-- Test files matching `*.spec.luau`, `*.spec.lua`, `*TestServer.luau`, and `*TestServer.lua`.
+- Test files matching `*.spec.luau`, `*.spec.lua`, `*TestServer.luau`, and `*TestServer.lua`. A `*.test.luau` or `*.test.lua` file counts too if it uses `JestGlobals`.
 - Benchmark files matching `*.bench.luau` and `*.bench.lua`.
 
 All of these can be customized in `rbxtest.toml` at the project root:
@@ -20,6 +20,7 @@ min_coverage = 80.0
 coverage_exclude = ["Packages/", "DevPackages/", "ServerPackages/"]
 timeout_ms = 30000
 max_memory_mb = 512
+strict_instances = true
 
 [roots]
 ReplicatedStorage = "src/shared"
@@ -36,6 +37,7 @@ Notes:
 
 - `roots` merges filesystem folders directly into the `DataModel` tree, which is useful for repos without a Rojo project file.
 - `server_bootstrap` selects the `ServerLoader` script executed before `*TestServer.luau` Cmdr suites.
+- `strict_instances = false` turns off the errors for classes, members and enum items that Roblox does not have. They then read as `nil`.
 - `cloud.api_key_env` must start with `ROBLOX_` and use only uppercase letters, digits, and underscores.
 
 ### Running directly on `.rbxl` / `.rbxlx` / `.rbxm` / `.rbxmx` (no Rojo or folders)
@@ -90,7 +92,23 @@ describe("Inventory", function()
 end)
 ```
 
-`describe.only`, `describe.skip`, `test.only`, `test.skip`, `it.only`, and `it.skip` are supported.
+`describe.only`, `describe.skip`, `test.only`, `test.skip`, `it.only`, and `it.skip` are supported. `test.todo("name")` is a reminder that shows up as skipped, and `test.failing` passes as long as its test fails.
+
+`test.each` runs one test for several cases:
+
+```luau
+test.each({ { 1, 2, 3 }, { 2, 3, 5 } })("%d + %d = %d", function(a, b, sum)
+	expect(a + b).toBe(sum)
+end)
+
+test.each({ { item = "Sword", price = 100 } })("$item costs $price", function(case)
+	expect(Shop.priceOf(case.item)).toBe(case.price)
+end)
+```
+
+A test can yield. `task.wait()`, `WaitForChild` and `signal:Wait()` move the virtual clock on by themselves, so you only need `Clock:Advance` to look at a moment in between. A test that waits for something that never happens fails with "Still waiting after everything else finished".
+
+An error in a `task.spawn` thread or in an event handler does not stop the code that started it, as in Roblox, but the test that was running fails with it.
 
 ### Matchers
 
@@ -99,19 +117,34 @@ end)
 | `toBe(expected)` | Strict equality (`==`). |
 | `toEqual(expected)` | Deep table equality with LCS diff on mismatch. |
 | `toMatchSnapshot(hint?)` | Compares against `__snapshots__/<spec>.snap`. Update with `-u` / `--update`. |
+| `toStrictEqual(expected)` | Like `toEqual`, and the metatables have to be the same too. |
+| `toMatchObject(expected)` | Every field of `expected` is there. Other fields are ignored. |
+| `toHaveProperty(path, value?)` | A field such as `"stats.coins"` or `"items[1]"` exists, with this value if you give one. |
 | `toBeNil()` / `toBeDefined()` | `actual == nil` / `actual ~= nil`. |
 | `toBeTruthy()` / `toBeFalsy()` | Luau truthiness (`~= nil and ~= false`). |
 | `toBeTypeOf(name)` | Checks `typeof(actual) == name` (supports Roblox types like `Vector3`, `CFrame`, `Instance`). |
+| `toBeInstanceOf(class)` | `class` is the metatable of `actual`, or one that it inherits from. |
+| `toBeNaN()` | `actual ~= actual`. |
 | `toBeGreaterThan(n)` / `toBeGreaterThanOrEqual(n)` | Numeric `>` / `>=`. |
 | `toBeLessThan(n)` / `toBeLessThanOrEqual(n)` | Numeric `<` / `<=`. |
 | `toBeCloseTo(expected, precision?)` | `math.abs(actual - expected) <= 10^-(precision or 4)`. |
 | `toContain(item)` | Substring match for strings, value membership for tables. |
+| `toContainEqual(item)` | Like `toContain`, but compares deeply. |
 | `toMatch(pattern)` | `string.match(actual, pattern) ~= nil`. |
 | `toHaveLength(len)` | `#actual == len` for strings and tables. |
 | `toThrow(substr?)` | Calls function via `pcall` and checks it throws (and optionally matches `substr`). |
 | `toHaveBeenCalled()` | Checks a `mock.fn()` spy was called at least once. |
 | `toHaveBeenCalledTimes(count)` | Checks exact call count on a `mock.fn()` spy. |
 | `toHaveBeenCalledWith(...)` | Checks at least one call matched the given arguments deeply. |
+| `toHaveBeenNthCalledWith(n, ...)` / `toHaveBeenLastCalledWith(...)` | The same for one call. |
+| `toHaveReturned()` / `toHaveReturnedTimes(count)` | A spy returned without an error. |
+| `toHaveReturnedWith(value)` / `toHaveNthReturnedWith(n, value)` / `toHaveLastReturnedWith(value)` | What a spy returned. |
+
+Inside a value that is compared deeply you can put a rule in place of an exact value: `expect.anything()`, `expect.any("number")` (or a class), `expect.objectContaining({ ... })`, `expect.arrayContaining({ ... })`, `expect.stringContaining(text)` and `expect.stringMatching(pattern)`.
+
+```luau
+expect(profile).toEqual({ Coins = expect.any("number"), Name = "Ada" })
+```
 
 Every matcher can be inverted with `.never` or `["not"]`:
 
@@ -120,7 +153,12 @@ expect(value).never.toBeNil()
 expect(fn)["not"].toThrow()
 ```
 
-TestEZ-style chains are also supported: `expect(x).to.equal(y)`, `expect(x).to.near(y, p)`, `expect(fn).to.throw(msg)`, `expect(x).to.be.ok()`, `expect(x).to.be.a("string")`, and `expect(x).to.be.near(y, p)`.
+### Specs written for TestEZ or Jest-Lua
+
+Both run as they are, without a test place and without installing the framework.
+
+- **TestEZ:** chains such as `expect(x).to.equal(y)`, `expect(x).to.be.near(y, limit)`, `expect(x).to.be.a("string")`, `expect(x).to.be.ok()`, `expect(fn).to.throw(message)` and `expect(x).to.never.equal(y)`, `expect.extend`, the context argument of hooks and tests, `itFOCUS`, `itSKIP`, `itFIXME`, `describeFOCUS`, `describeSKIP`, `FOCUS()` and `SKIP()`. A spec can return a function.
+- **Jest-Lua:** `require` of a module named `JestGlobals` gives rbxtest's own functions, even if the package is not installed. `jest.fn`, `jest.spyOn`, `jest.mock`, `jest.resetModules`, `jest.isolateModules` and `jest.requireActual` work, and the timer functions such as `jest.advanceTimersByTime` move the virtual clock. A test can take a `done` callback or return a promise. Other members of `jest` raise an error that names them.
 
 ### Mocks and spies
 
@@ -142,6 +180,8 @@ expect(spy(0, 0)).toBe(42)
 spy:mockClear()
 spy:mockReset()
 ```
+
+A spy also has `mockImplementation`, `mockImplementationOnce` and `mockReturnThis`. You can pass it wherever Roblox wants a function, such as `event:Connect(spy)` or `task.delay(5, spy)`.
 
 ### Property-based testing
 
@@ -195,7 +235,9 @@ test.chaos("coins survive server hops", {
 })
 ```
 
-Without a `check`, the test still fails when a server overwrites another server's save it never saw. That covers `SetAsync`, `RemoveAsync` and `UpdateAsync` callbacks that ignore the old value. Ordered data stores are left out. Turn it off with `lostUpdates = false`.
+Without a `check`, the test still fails when a server overwrites another server's save it never saw. That covers `SetAsync`, `RemoveAsync` and `UpdateAsync` callbacks that ignore the old value. Ordered data stores are left out.
+
+It also fails when a server saves a table that has both a list part and named fields, such as `{ "Sword", coins = 5 }`. Roblox keeps only the list and drops `coins` without an error. `lostUpdates = false` turns both checks off.
 
 For `UpdateAsync`, a suspicious callback is called again with different old values to see whether its answer changes. If a callback replaces only some fields, the test fails only when a number goes back to what that server knew before. Write a `check` for anything finer.
 
@@ -219,6 +261,8 @@ For `UpdateAsync`, a suspicious callback is called again with different old valu
 | `slow` | A request takes up to 4 seconds longer. |
 
 `start`, `actions` and `check` run on a simulated server, so use the globals `game`, `task` and `require` inside them. A local captured at the top of the spec file belongs to the spec, not to a server. `world.model` is an empty table for your own bookkeeping in each scenario, and `world:Saved(store, key)` reads the stored value directly.
+
+Many save libraries lock a player's data to one server, and after a crash that lock stays until it expires. If `check` never finishes, set `settle` a little above the lock time, for example `settle = 1900` for a 30 minute lock.
 
 A crash can always lose progress that was not saved yet. If your check counts every coin, turn `crash` and `crashDuringSave` off.
 
@@ -246,9 +290,23 @@ Environment methods:
 - `env:SetPlaceInfo({ PlaceId = ..., GameId = ..., CreatorId = ... })` overrides place metadata.
 - `env:CreateClient(localPlayer)` returns a client-scoped view with `RunService:IsClient() == true`, `Players.LocalPlayer == localPlayer`, and its own module cache.
 
+### Instances
+
+Class names, properties, defaults and enums come from Roblox's own API data. A typo is an error with the text that Roblox gives, such as `Sise is not a valid member of Part "Workspace.Part"`, and a property only takes values of its type.
+
+Characters, tweens, teams, data stores and many other parts act as they do in a game: `humanoid.Health = 0` fires `Died`, a tween passes through the values in between, and a player who leaves takes the character along. Physics, rendering and input are not simulated. A method that rbxtest does not know says so, and the test can supply its own:
+
+```luau
+part.GetTouchingParts = function()
+	return { floor }
+end
+```
+
+Some values have to come from the test. Describe a product with `MarketplaceService:SetProductInfo(id, { Name = "Sword", PriceInRobux = 25 })` before code asks for it, and hand out items with `MarketplaceService:GrantGamePass(userId, passId)` or `GrantAsset(player, assetId)`. `TeleportService:GetTeleports()` lists all teleports.
+
 ### Virtual clock and players
 
-`Clock:Now()`, `os.clock()`, `os.time()`, `DateTime.now()`, and `workspace:GetServerTimeNow()` share the same virtual clock.
+`Clock:Now()`, `os.clock()`, `os.time()`, `DateTime.now()`, and `workspace:GetServerTimeNow()` share the same virtual clock. Two readings at the same moment differ by a microsecond, because a real clock never gives the same value twice.
 
 ```luau
 local env = sandbox.fromDefault()
