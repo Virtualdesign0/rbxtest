@@ -3,6 +3,9 @@ return function(host, opts)
 	local specPath = opts.specPath or ""
 	local updateSnapshots = opts.updateSnapshots == true
 	local isCi = opts.isCi == true
+	local Jest = opts.jest
+	-- The `typeof` of the sandbox: it knows the Roblox types.
+	local typeof = opts.typeof
 
 	local function formatValue(val, depth)
 		depth = depth or 0
@@ -16,7 +19,7 @@ return function(host, opts)
 			return "{...}"
 		end
 		local mt = getmetatable(val)
-		if mt and mt.__tostring then
+		if mt and (mt.__tostring or rawget(mt, "__rbxtype")) then
 			return tostring(val)
 		end
 		local parts = {}
@@ -63,15 +66,15 @@ return function(host, opts)
 			return string.format("%.14g", val)
 		elseif t == "string" then
 			return string.format("%q", val)
+		elseif t == "vector" then
+			return string.format("Vector3.new(%.6g, %.6g, %.6g)", val.x, val.y, val.z)
 		elseif t ~= "table" then
 			return "<" .. t .. ">"
 		end
 
 		local mt = getmetatable(val)
 		local rbxType = mt and rawget(mt, "__rbxtype")
-		if rbxType == "Vector3" then
-			return string.format("Vector3.new(%.6g, %.6g, %.6g)", val.X, val.Y, val.Z)
-		elseif rbxType == "Vector2" then
+		if rbxType == "Vector2" then
 			return string.format("Vector2.new(%.6g, %.6g)", val.X, val.Y)
 		elseif rbxType == "Color3" then
 			return string.format("Color3.fromRGB(%d, %d, %d)", math.floor(val.R * 255 + 0.5), math.floor(val.G * 255 + 0.5), math.floor(val.B * 255 + 0.5))
@@ -342,9 +345,17 @@ return function(host, opts)
 		end
 	end
 
-	local function deepEqual(a, b, path, seen)
+	-- `strict` also wants the same metatables, as `toStrictEqual` does.
+	local function deepEqual(a, b, path, seen, strict)
 		if a == b then
 			return true, nil
+		end
+		local rule = if Jest.isAsymmetric(b) then b elseif Jest.isAsymmetric(a) then a else nil
+		if rule then
+			if rule._matches(if rule == b then a else b) then
+				return true, nil
+			end
+			return false, string.format("Mismatch at %s: expected %s, received %s", path or "root", formatValue(b), formatValue(a))
 		end
 		if type(a) == "number" and type(b) == "number" and a ~= a and b ~= b then
 			return true, nil
@@ -358,7 +369,8 @@ return function(host, opts)
 					formatValue(a)
 				)
 		end
-		if getmetatable(a) ~= nil or getmetatable(b) ~= nil then
+		-- Values of Roblox types are only equal by `==`; other objects compare by their fields.
+		if typeof(a) ~= "table" or typeof(b) ~= "table" or (strict and getmetatable(a) ~= getmetatable(b)) then
 			return false,
 				string.format(
 					"Mismatch at %s: expected %s, received %s",
@@ -382,7 +394,7 @@ return function(host, opts)
 		for k, bv in pairs(b) do
 			seenKeys[k] = true
 			local nextPath = (path or "root") .. "." .. tostring(k)
-			local ok, diff = deepEqual(a[k], bv, nextPath, seen)
+			local ok, diff = deepEqual(rawget(a, k), bv, nextPath, seen, strict)
 			if not ok then
 				return false, diff
 			end
@@ -395,6 +407,176 @@ return function(host, opts)
 			end
 		end
 		return true, nil
+	end
+
+	-- Like pcall, but an error in a thread or event handler that the function started counts too.
+	local function tryCall(fn)
+		local known = opts.countBackgroundErrors()
+		local ok, err = pcall(fn)
+		local background = opts.takeBackgroundError(known)
+		if ok and background then
+			return false, background
+		end
+		return ok, err
+	end
+
+	local CHAIN_WORDS = { to = true, be = true, been = true, have = true, was = true, at = true }
+	local CHAIN_METHODS = { ok = true, a = true, an = true, equal = true, near = true, throw = true }
+	local customMatchers = {}
+	local createChain
+
+	-- Jest-Lua gives matchers a first argument with helpers, TestEZ does not.
+	local function matcherContext(inverted)
+		return {
+			isNot = inverted,
+			promise = "",
+			equals = function(a, b)
+				return (deepEqual(a, b))
+			end,
+			utils = {
+				stringify = formatValue,
+				printReceived = formatValue,
+				printExpected = formatValue,
+				matcherHint = function(name)
+					return "expect(received)." .. tostring(name) .. "(expected)"
+				end,
+			},
+		}
+	end
+
+	-- Matchers added with `expect.extend`. An implementation returns `{ pass = boolean, message = string }`.
+	local function extendedMatcher(owner, actual, inverted, name)
+		local implementation = customMatchers[name]
+		if implementation == nil then
+			return nil
+		end
+		return function(...)
+			local arguments = table.pack(...)
+			local from = if arguments[1] == owner then 2 else 1
+			local result = if implementation.isJest
+				then implementation.run(matcherContext(inverted), actual, table.unpack(arguments, from, arguments.n))
+				else implementation.run(actual, table.unpack(arguments, from, arguments.n))
+			if (if result.pass then true else false) == inverted then
+				local message = result.message or (name .. " failed")
+				message = tostring(if type(message) == "function" then message() else message)
+				if opts.onExpectationFailed then
+					opts.onExpectationFailed(message)
+				end
+				error(message, 2)
+			end
+			return createChain(actual, false)
+		end
+	end
+
+	-- `expect(x).to.never.be.ok()` and friends. Follows TestEZ, including calls with `:` and
+	-- `never` anywhere in the chain; a finished assertion drops the `never`.
+	-- `owner` is the table that methods called with `:` pass first when it is not the chain itself.
+	function createChain(actual, inverted, owner)
+		local chain = {}
+
+		local function finish(pass, message)
+			if (if pass then true else false) == inverted then
+				if inverted then
+					message = "Expected NOT: " .. message
+				end
+				if opts.onExpectationFailed then
+					opts.onExpectationFailed(message)
+				end
+				error(message, 3)
+			end
+			return if inverted then createChain(actual, false) else chain
+		end
+
+		local function withoutSelf(first, ...)
+			if first == chain or (owner ~= nil and first == owner) then
+				return ...
+			end
+			return first, ...
+		end
+
+		function chain.ok()
+			return finish(actual ~= nil, string.format("Expected %s to be non-nil (ok)", formatValue(actual)))
+		end
+
+		function chain.a(...)
+			local expectedType = withoutSelf(...)
+			local actualType = typeof(actual)
+			return finish(
+				actualType == expectedType or type(actual) == expectedType,
+				string.format("Expected type %q, received %q", tostring(expectedType), actualType)
+			)
+		end
+		chain.an = chain.a
+
+		function chain.equal(...)
+			local expected = withoutSelf(...)
+			return finish(
+				actual == expected,
+				string.format("Expected %s, received %s", formatValue(expected), formatValue(actual))
+			)
+		end
+
+		-- `limit` is the largest allowed difference.
+		function chain.near(...)
+			local expected, limit = withoutSelf(...)
+			limit = limit or 1e-7
+			return finish(
+				type(actual) == "number" and math.abs(actual - expected) <= limit,
+				string.format("Expected %s to be within %g of %s", formatValue(actual), limit, formatValue(expected))
+			)
+		end
+
+		function chain.throw(...)
+			local expectedSubstr = withoutSelf(...)
+			local ok, err = tryCall(actual)
+			if ok then
+				return finish(false, "Expected function to throw, but it succeeded")
+			end
+			local text = tostring(err)
+			if expectedSubstr == nil then
+				return finish(true, "threw " .. text)
+			end
+			return finish(
+				string.find(text, expectedSubstr, 1, true) ~= nil,
+				string.format("Expected error matching %q, received %q", expectedSubstr, text)
+			)
+		end
+
+		return setmetatable(chain, {
+			__index = function(_, key)
+				if CHAIN_WORDS[key] then
+					return chain
+				elseif key == "never" then
+					return createChain(actual, not inverted)
+				end
+				return extendedMatcher(chain, actual, inverted, key)
+			end,
+		})
+	end
+
+	-- Other names that Jest has for the same matchers.
+	local MATCHER_ALIASES = {
+		toBeNull = "toBeNil",
+		toBeUndefined = "toBeNil",
+		toThrowError = "toThrow",
+		toBeCalled = "toHaveBeenCalled",
+		toBeCalledTimes = "toHaveBeenCalledTimes",
+		toBeCalledWith = "toHaveBeenCalledWith",
+		lastCalledWith = "toHaveBeenLastCalledWith",
+		nthCalledWith = "toHaveBeenNthCalledWith",
+		toReturn = "toHaveReturned",
+		toReturnTimes = "toHaveReturnedTimes",
+		toReturnWith = "toHaveReturnedWith",
+		lastReturnedWith = "toHaveLastReturnedWith",
+		nthReturnedWith = "toHaveNthReturnedWith",
+	}
+
+	local function formatArguments(packed)
+		local parts = {}
+		for i = 1, packed.n do
+			parts[i] = formatValue(packed[i])
+		end
+		return "(" .. table.concat(parts, ", ") .. ")"
 	end
 
 	local function createExpect(actual, inverted)
@@ -579,58 +761,220 @@ return function(host, opts)
 		end
 
 		function matchers.toThrow(expectedSubstr)
-			assert(type(actual) == "function", "expect(fn).toThrow requires a function")
-			local ok, err = pcall(actual)
+			local meta = if type(actual) == "table" then getmetatable(actual) else nil
+			assert(
+				type(actual) == "function" or (type(meta) == "table" and meta.__call ~= nil),
+				"expect(fn).toThrow requires a function"
+			)
+			local ok, err = tryCall(actual)
 			if ok then
 				check(false, "Expected function to throw, but it succeeded")
 				return
 			end
-			if expectedSubstr ~= nil then
-				local errStr = tostring(err)
+			if type(expectedSubstr) == "table" and not Jest.isAsymmetric(expectedSubstr) then
+				-- An error object: its message counts.
+				local wanted = expectedSubstr.message
+				local message = if type(err) == "table" then err.message else err
+				check(
+					deepEqual(err, expectedSubstr)
+						or (wanted ~= nil and string.find(tostring(message), tostring(wanted), 1, true) ~= nil),
+					string.format("Expected error %s, received %s", formatValue(expectedSubstr), formatValue(err))
+				)
+			elseif expectedSubstr ~= nil then
+				local errStr = tostring(if type(err) == "table" and err.message ~= nil then err.message else err)
 				check(
 					string.find(errStr, expectedSubstr, 1, true) ~= nil,
 					string.format("Expected error matching %q, received %q", expectedSubstr, errStr)
 				)
 			else
-				check(true, "threw")
+				check(true, "threw " .. tostring(err))
 			end
 		end
 
+		local function spyOf()
+			return Jest.asMock(actual) or error("Expected a mock.fn() spy", 3)
+		end
+		local function isCallWith(call, expected)
+			if call == nil or call.n ~= expected.n then
+				return false
+			end
+			for i = 1, expected.n do
+				if not deepEqual(call[i], expected[i]) then
+					return false
+				end
+			end
+			return true
+		end
+		local function describeCalls(calls)
+			local lines = {}
+			for i = 1, math.min(#calls, 5) do
+				table.insert(lines, "\n  call " .. i .. ": " .. formatArguments(calls[i]))
+			end
+			if #calls > 5 then
+				table.insert(lines, "\n  and " .. #calls - 5 .. " more")
+			end
+			return if #calls == 0 then " (it was never called)" else table.concat(lines)
+		end
+
 		function matchers.toHaveBeenCalled()
-			assert(type(actual) == "table" and actual._isMock, "Expected a mock.fn() spy")
-			check(#actual.calls > 0, "Expected mock function to have been called")
+			check(#spyOf().calls > 0, "Expected mock function to have been called")
 		end
 
 		function matchers.toHaveBeenCalledTimes(expectedCount)
-			assert(type(actual) == "table" and actual._isMock, "Expected a mock.fn() spy")
+			local calls = spyOf().calls
 			check(
-				#actual.calls == expectedCount,
-				string.format("Expected mock to be called %d times, called %d times", expectedCount, #actual.calls)
+				#calls == expectedCount,
+				string.format("Expected mock to be called %d times, called %d times", expectedCount, #calls)
 			)
 		end
 
 		function matchers.toHaveBeenCalledWith(...)
-			assert(type(actual) == "table" and actual._isMock, "Expected a mock.fn() spy")
-			local expectedArgs = table.pack(...)
+			local calls = spyOf().calls
+			local expected = table.pack(...)
 			local matched = false
-			for i = 1, #actual.calls do
-				local call = actual.calls[i]
-				if call.n == expectedArgs.n then
-					local allOk = true
-					for j = 1, expectedArgs.n do
-						local ok = deepEqual(call[j], expectedArgs[j])
-						if not ok then
-							allOk = false
-							break
-						end
-					end
-					if allOk then
-						matched = true
-						break
-					end
+			for _, call in calls do
+				matched = matched or isCallWith(call, expected)
+			end
+			check(
+				matched,
+				"Expected mock function to have been called with matching arguments: "
+					.. formatArguments(expected)
+					.. describeCalls(calls)
+			)
+		end
+
+		function matchers.toHaveBeenNthCalledWith(index, ...)
+			local calls = spyOf().calls
+			local expected = table.pack(...)
+			check(
+				isCallWith(calls[index], expected),
+				string.format("Expected call %d to have the arguments %s%s", index, formatArguments(expected), describeCalls(calls))
+			)
+		end
+
+		function matchers.toHaveBeenLastCalledWith(...)
+			local calls = spyOf().calls
+			local expected = table.pack(...)
+			check(
+				isCallWith(calls[#calls], expected),
+				"Expected the last call to have the arguments " .. formatArguments(expected) .. describeCalls(calls)
+			)
+		end
+
+		local function returned()
+			local values = { n = 0 }
+			for _, outcome in spyOf()._outcomes do
+				if outcome.type == "return" then
+					values.n += 1
+					values[values.n] = outcome.value
 				end
 			end
-			check(matched, "Expected mock function to have been called with matching arguments")
+			return values
+		end
+		function matchers.toHaveReturned()
+			check(returned().n > 0, "Expected mock function to have returned")
+		end
+		function matchers.toHaveReturnedTimes(count)
+			check(returned().n == count, string.format("Expected mock to return %d times, returned %d times", count, returned().n))
+		end
+		function matchers.toHaveReturnedWith(expected)
+			local values = returned()
+			local matched = false
+			for i = 1, values.n do
+				matched = matched or deepEqual(values[i], expected)
+			end
+			check(matched, string.format("Expected mock to return %s, returned %s", formatValue(expected), formatArguments(values)))
+		end
+		function matchers.toHaveLastReturnedWith(expected)
+			local values = returned()
+			check(
+				values.n > 0 and deepEqual(values[values.n], expected),
+				string.format("Expected mock to return %s last, returned %s", formatValue(expected), formatArguments(values))
+			)
+		end
+		function matchers.toHaveNthReturnedWith(index, expected)
+			local outcome = spyOf()._outcomes[index]
+			check(
+				outcome ~= nil and outcome.type == "return" and deepEqual(outcome.value, expected),
+				string.format("Expected call %d to return %s, returned %s", index, formatValue(expected), formatValue(outcome and outcome.value))
+			)
+		end
+
+		function matchers.toBeNaN()
+			check(actual ~= actual, string.format("Expected NaN, received %s", formatValue(actual)))
+		end
+
+		function matchers.toStrictEqual(expected)
+			local ok, diff = deepEqual(actual, expected, "value", nil, true)
+			check(ok, diff or string.format("Expected %s to strictly equal %s", formatValue(actual), formatValue(expected)))
+		end
+
+		function matchers.toContainEqual(item)
+			local found = false
+			for _, value in if type(actual) == "table" then actual else {} do
+				found = found or deepEqual(value, item)
+			end
+			check(found, string.format("Expected %s to contain %s", formatValue(actual), formatValue(item)))
+		end
+
+		local function matchesObject(value, expected, path)
+			if typeof(expected) ~= "table" or Jest.isAsymmetric(expected) or type(value) ~= "table" then
+				return deepEqual(value, expected, path)
+			end
+			for key, wanted in expected do
+				local ok, diff = matchesObject(value[key], wanted, path .. "." .. tostring(key))
+				if not ok then
+					return false, diff
+				end
+			end
+			return true, nil
+		end
+		function matchers.toMatchObject(expected)
+			local ok, diff = matchesObject(actual, expected, "value")
+			check(ok, diff or string.format("Expected %s to match %s", formatValue(actual), formatValue(expected)))
+		end
+
+		-- `path` is "a.b[1]" or a list of keys.
+		function matchers.toHaveProperty(path, ...)
+			local keys = path
+			if type(path) ~= "table" then
+				keys = {}
+				for key in string.gmatch(tostring(path), "[^%.%[%]]+") do
+					table.insert(keys, key)
+				end
+			end
+			local value = actual
+			for _, key in keys do
+				local container = value
+				local ok = pcall(function()
+					value = container[key]
+					if value == nil and tonumber(key) then
+						value = container[tonumber(key)]
+					end
+				end)
+				if not ok or value == nil then
+					value = nil
+					break
+				end
+			end
+			local name = if type(path) == "table" then table.concat(path, ".") else tostring(path)
+			if select("#", ...) == 0 then
+				check(value ~= nil, string.format("Expected %s to have the property %q", formatValue(actual), name))
+			else
+				local ok, diff = deepEqual(value, (...), name)
+				check(ok, diff or string.format("Expected the property %q to equal %s", name, formatValue((...))))
+			end
+		end
+
+		function matchers.toBeInstanceOf(class)
+			check(
+				Jest.isInstanceOf(actual, class),
+				string.format("Expected %s to be an instance of %s", formatValue(actual), formatValue(class))
+			)
+		end
+
+		for alias, name in MATCHER_ALIASES do
+			matchers[alias] = matchers[name]
 		end
 
 		if not inverted then
@@ -638,95 +982,20 @@ return function(host, opts)
 			matchers["not"] = matchers.never
 		end
 
-		local toChain = {
-			equal = matchers.toBe,
-			near = matchers.toBeCloseTo,
-			throw = matchers.toThrow,
-			be = {
-				ok = function()
-					check(actual ~= nil, "Expected value to be non-nil (ok)")
-				end,
-				a = function(expectedType)
-					local t = typeof(actual)
-					check(
-						t == expectedType or type(actual) == expectedType,
-						string.format("Expected type %q, received %q", tostring(expectedType), t)
-					)
-				end,
-				near = matchers.toBeCloseTo,
-			},
-		}
-		matchers.to = toChain
-
-		return matchers
-	end
-
-	local mock = {}
-	function mock.fn(defaultImpl)
-		local onceQueue = {}
-		local impl = defaultImpl
-		local hasReturnVal = false
-		local returnVal = nil
-
-		local spy = {
-			_isMock = true,
-			calls = {},
-			results = {},
-		}
-
-		function spy:mockReturnValue(v)
-			hasReturnVal = true
-			returnVal = v
-			return self
-		end
-
-		function spy:mockReturnValueOnce(v)
-			table.insert(onceQueue, { value = v })
-			return self
-		end
-
-		function spy:mockImplementation(fn)
-			impl = fn
-			hasReturnVal = false
-			return self
-		end
-
-		function spy:mockClear()
-			table.clear(self.calls)
-			table.clear(self.results)
-			return self
-		end
-
-		function spy:mockReset()
-			self:mockClear()
-			table.clear(onceQueue)
-			impl = nil
-			hasReturnVal = false
-			returnVal = nil
-			return self
-		end
-
-		return setmetatable(spy, {
-			__call = function(self, ...)
-				table.insert(self.calls, table.pack(...))
-				if #onceQueue > 0 then
-					local nextItem = table.remove(onceQueue, 1)
-					table.insert(self.results, nextItem.value)
-					return nextItem.value
+		-- TestEZ words such as `to`, `be` and `have`. Built only when a spec uses them.
+		return setmetatable(matchers, {
+			__index = function(_, key)
+				if CHAIN_WORDS[key] then
+					return createChain(actual, inverted)
+				elseif CHAIN_METHODS[key] then
+					return createChain(actual, inverted, matchers)[key]
 				end
-				if hasReturnVal then
-					table.insert(self.results, returnVal)
-					return returnVal
-				end
-				if impl then
-					local res = table.pack(impl(...))
-					table.insert(self.results, res[1])
-					return table.unpack(res, 1, res.n)
-				end
-				return nil
+				return extendedMatcher(matchers, actual, inverted, key)
 			end,
 		})
 	end
+
+	local mock = { fn = Jest.fn }
 
 	local function createSuite(name, parent)
 		return {
@@ -740,11 +1009,38 @@ return function(host, opts)
 			children = {},
 			skip = false,
 			only = false,
+			-- Passed to hooks and tests. Values set in an outer suite are visible in inner ones.
+			context = setmetatable({}, { __index = if parent then parent.context else nil }),
 		}
 	end
 
 	local rootSuite = createSuite("", nil)
 	local currentSuite = rootSuite
+
+	-- Helper modules can declare tests too, as they can with TestEZ, but a module does not see the
+	-- globals of the spec. So hand them to every callback that comes from such a module.
+	local sharedEnvironments = setmetatable({}, { __mode = "k" })
+	local function shareGlobals(fn)
+		if type(fn) ~= "function" or opts.specGlobals == nil then
+			return
+		end
+		local ok, env = pcall(getfenv, fn)
+		if not ok or type(env) ~= "table" or sharedEnvironments[env] or env.expect ~= nil then
+			return
+		end
+		local shared = setmetatable({}, {
+			__index = function(_, key)
+				local value = env[key]
+				if value ~= nil then
+					return value
+				end
+				return opts.specGlobals(key)
+			end,
+			__newindex = env,
+		})
+		sharedEnvironments[shared] = true
+		pcall(setfenv, fn, shared)
+	end
 
 	local function registerDescribe(name, fn, opts2)
 		opts2 = opts2 or {}
@@ -754,28 +1050,74 @@ return function(host, opts)
 		table.insert(currentSuite.children, suite)
 		local prev = currentSuite
 		currentSuite = suite
-		local ok, err = pcall(fn)
+		shareGlobals(fn)
+		local ok, err = xpcall(fn, opts.withUserLine)
 		currentSuite = prev
 		if not ok then
 			error(err, 0)
 		end
 	end
 
-	local describe = setmetatable({
-		skip = function(name, fn)
-			registerDescribe(name, fn, { skip = true })
-		end,
-		only = function(name, fn)
-			registerDescribe(name, fn, { only = true })
-		end,
-	}, {
-		__call = function(_, name, fn)
-			registerDescribe(name, fn)
-		end,
+	-- Fills the placeholders of an `each` title: %s and %d for values, $name for fields.
+	local function formatTitle(title, row, index)
+		local position = 0
+		local text = string.gsub(title, "%%([sdifjop#%%])", function(kind)
+			if kind == "%" then
+				return "%"
+			elseif kind == "#" then
+				return tostring(index)
+			end
+			position += 1
+			local value = row[position]
+			if kind == "s" and type(value) ~= "table" then
+				return tostring(value)
+			end
+			return if kind == "i" then string.format("%d", value) else formatValue(value)
+		end)
+		return (string.gsub(text, "%$([%a_][%w_]*)", function(name)
+			local value = if type(row[1]) == "table" then row[1][name] else nil
+			return if value == nil then nil else formatValue(value)
+		end))
+	end
+
+	-- `each({ { 1, 2 }, { 3, 4 } })("adds %d and %d", fn)`. A row that is not a list, such as
+	-- `{ a = 1 }` or `5`, is the only argument.
+	local function createEach(register)
+		return function(rows)
+			return function(title, fn)
+				for index, row in rows do
+					local isList = type(row) == "table" and getmetatable(row) == nil and (#row > 0 or next(row) == nil)
+					local arguments = if isList then row else { row }
+					register(formatTitle(title, arguments, index), function()
+						return fn(table.unpack(arguments, 1, table.maxn(arguments)))
+					end)
+				end
+			end
+		end
+	end
+	local function callable(call, extra)
+		extra = extra or {}
+		extra.each = createEach(call)
+		return setmetatable(extra, {
+			__call = function(_, name, fn, options)
+				call(name, fn, options)
+			end,
+		})
+	end
+
+	local function describeWith(options)
+		return function(name, fn)
+			registerDescribe(name, fn, options)
+		end
+	end
+	local describe = callable(describeWith(nil), {
+		skip = callable(describeWith({ skip = true })),
+		only = callable(describeWith({ only = true })),
 	})
 
 	local function registerTest(name, fn, opts2)
 		opts2 = opts2 or {}
+		shareGlobals(fn)
 		table.insert(currentSuite.tests, {
 			name = name,
 			fn = fn,
@@ -1180,30 +1522,83 @@ return function(host, opts)
 		end)
 	end
 
-	local testFn = setmetatable({
-		skip = function(name, fn)
-			registerTest(name, fn, { skip = true })
-		end,
-		only = function(name, fn)
-			registerTest(name, fn, { only = true })
-		end,
-		prop = registerPropTest,
-		chaos = function(name, chaosOptions)
-			-- Every scenario gets its own time and memory limit, not the whole test.
-			registerTest(name, function()
-				opts.chaos.run(name, chaosOptions, function(fn)
-					if host.runGuarded then
-						return host.runGuarded(fn)
+	-- Makes the functions that register tests. `wrap` changes the body of each test.
+	local function createTestFunction(wrap)
+		local function testWith(options)
+			return function(name, fn)
+				registerTest(name, if wrap and type(fn) == "function" then wrap(fn) else fn, options)
+			end
+		end
+		return callable(testWith(nil), {
+			skip = callable(testWith({ skip = true })),
+			only = callable(testWith({ only = true })),
+			todo = function(name)
+				registerTest(name, function() end, { skip = true })
+			end,
+			-- Passes when the test fails.
+			failing = function(name, fn)
+				registerTest(name, function(...)
+					if tryCall(if wrap then wrap(fn) else fn, ...) then
+						error("This test should fail, but it passed", 0)
 					end
-					return pcall(fn)
 				end)
-			end, { guardsItself = true })
-		end,
-	}, {
-		__call = function(_, name, fn)
-			registerTest(name, fn)
-		end,
-	})
+			end,
+		})
+	end
+	local testFn = createTestFunction(nil)
+	testFn.prop = registerPropTest
+	testFn.chaos = function(name, chaosOptions)
+		-- Every scenario gets its own time and memory limit, not the whole test.
+		registerTest(name, function()
+			opts.chaos.run(name, chaosOptions, function(fn)
+				if host.runGuarded then
+					return host.runGuarded(fn)
+				end
+				return pcall(fn)
+			end)
+		end, { guardsItself = true })
+	end
+
+	-- A Jest test can take a `done` callback or return a promise, and is over when that settles.
+	local function waitForJestBody(fn)
+		return function()
+			local thread = coroutine.running()
+			local settled, isWaiting, ok, problem = false, false, true, nil
+			local function settle(isOk, value)
+				if settled then
+					return
+				end
+				settled, ok, problem = true, isOk, value
+				if isWaiting then
+					opts.resume(thread)
+				end
+			end
+			local promise
+			if (debug.info(fn, "a")) > 0 then
+				fn(function(err)
+					settle(err == nil, err)
+				end)
+			else
+				promise = fn()
+				if type(promise) ~= "table" or type(promise.andThen) ~= "function" then
+					return
+				end
+				promise:andThen(function()
+					settle(true)
+				end, function(err)
+					settle(false, err)
+				end)
+			end
+			if not settled then
+				isWaiting = true
+				coroutine.yield()
+			end
+			if not ok then
+				error(problem, 0)
+			end
+		end
+	end
+	local jestTest = createTestFunction(waitForJestBody)
 
 	local function hasAnyOnly(suite)
 		if suite.only then
@@ -1274,17 +1669,20 @@ return function(host, opts)
 			local isSkipped = inheritedSkip or suite.skip
 			local isOnly = inheritedOnly or suite.only
 
-			local function runGuardedCall(fn)
-				if host.runGuarded then
-					return host.runGuarded(fn)
+			local function runGuardedCall(fn, context)
+				local function body()
+					return opts.runYielding(fn, context)
 				end
-				return pcall(fn)
+				if host.runGuarded then
+					return host.runGuarded(body)
+				end
+				return pcall(body)
 			end
 
 			local beforeAllErr = nil
 			if not isSkipped then
 				for i = 1, #suite.beforeAll do
-					local ok, err = runGuardedCall(suite.beforeAll[i])
+					local ok, err = runGuardedCall(suite.beforeAll[i], suite.context)
 					if not ok then
 						beforeAllErr = tostring(err)
 						break
@@ -1320,6 +1718,7 @@ return function(host, opts)
 				end
 
 				currentTestFullName = fullName
+				local context = setmetatable({}, { __index = suite.context })
 				local startSec = host.nowSeconds()
 				local status = "pass"
 				local errMsg = nil
@@ -1331,7 +1730,7 @@ return function(host, opts)
 					local hookErr = nil
 					for a = 1, #ancestors do
 						for h = 1, #ancestors[a].beforeEach do
-							local ok, err = runGuardedCall(ancestors[a].beforeEach[h])
+							local ok, err = runGuardedCall(ancestors[a].beforeEach[h], context)
 							if not ok then
 								hookErr = "beforeEach failed: " .. tostring(err)
 								break
@@ -1346,7 +1745,7 @@ return function(host, opts)
 						status = "fail"
 						errMsg = hookErr
 					else
-						local ok, err = (if tc.guardsItself then pcall else runGuardedCall)(tc.fn)
+						local ok, err = (if tc.guardsItself then pcall else runGuardedCall)(tc.fn, context)
 						if not ok then
 							status = "fail"
 							errMsg = tostring(err)
@@ -1355,13 +1754,19 @@ return function(host, opts)
 
 					for a = #ancestors, 1, -1 do
 						for h = 1, #ancestors[a].afterEach do
-							local ok, err = runGuardedCall(ancestors[a].afterEach[h])
+							local ok, err = runGuardedCall(ancestors[a].afterEach[h], context)
 							if not ok and status == "pass" then
 								status = "fail"
 								errMsg = "afterEach failed: " .. tostring(err)
 							end
 						end
 					end
+				end
+
+				local background = opts.takeBackgroundError()
+				if background and (status == "pass" or string.find(errMsg, "^Still waiting")) then
+					status = "fail"
+					errMsg = background .. " (in a thread or event handler)"
 				end
 
 				local elapsedMs = (host.nowSeconds() - startSec) * 1000
@@ -1385,7 +1790,7 @@ return function(host, opts)
 
 			if not isSkipped then
 				for i = 1, #suite.afterAll do
-					runGuardedCall(suite.afterAll[i])
+					runGuardedCall(suite.afterAll[i], suite.context)
 				end
 			end
 		end
@@ -1395,29 +1800,82 @@ return function(host, opts)
 		return results
 	end
 
+	local hooks = {}
+	for _, name in { "beforeAll", "afterAll", "beforeEach", "afterEach" } do
+		hooks[name] = function(fn)
+			table.insert(currentSuite[name], fn)
+		end
+	end
+
+	local function createExpectFunction(isJest)
+		local library = Jest.asymmetricMatchers(function(a, b)
+			return (deepEqual(a, b))
+		end, formatValue)
+		function library.extend(matchers)
+			for name, implementation in matchers do
+				customMatchers[name] = { run = implementation, isJest = isJest }
+			end
+		end
+		return setmetatable(library, {
+			__call = function(_, actual)
+				return createExpect(actual, false)
+			end,
+		})
+	end
+
+	-- What `require(...JestGlobals)` returns.
+	local jestGlobals = table.freeze({
+		describe = describe,
+		fdescribe = describe.only,
+		xdescribe = describe.skip,
+		test = jestTest,
+		xtest = jestTest.skip,
+		it = jestTest,
+		fit = jestTest.only,
+		xit = jestTest.skip,
+		beforeAll = hooks.beforeAll,
+		afterAll = hooks.afterAll,
+		beforeEach = hooks.beforeEach,
+		afterEach = hooks.afterEach,
+		expect = createExpectFunction(true),
+		jest = Jest.jest,
+	})
+
 	return {
+		jestGlobals = jestGlobals,
 		api = {
 			describe = describe,
 			test = testFn,
 			it = testFn,
-			beforeAll = function(fn)
-				table.insert(currentSuite.beforeAll, fn)
-			end,
-			afterAll = function(fn)
-				table.insert(currentSuite.afterAll, fn)
-			end,
-			beforeEach = function(fn)
-				table.insert(currentSuite.beforeEach, fn)
-			end,
-			afterEach = function(fn)
-				table.insert(currentSuite.afterEach, fn)
-			end,
-			expect = function(actual)
-				return createExpect(actual, false)
-			end,
+			beforeAll = hooks.beforeAll,
+			afterAll = hooks.afterAll,
+			beforeEach = hooks.beforeEach,
+			afterEach = hooks.afterEach,
+			expect = createExpectFunction(false),
+			testez = {
+				describeFOCUS = describe.only,
+				describeSKIP = describe.skip,
+				fdescribe = describe.only,
+				xdescribe = describe.skip,
+				itFOCUS = testFn.only,
+				itSKIP = testFn.skip,
+				itFIXME = testFn.skip,
+				fit = testFn.only,
+				xit = testFn.skip,
+				FOCUS = function()
+					currentSuite.only = true
+				end,
+				SKIP = function()
+					currentSuite.skip = true
+				end,
+				FIXME = function()
+					currentSuite.skip = true
+				end,
+			},
 			mock = mock,
 			arb = arb,
 		},
 		runAll = runAll,
+		shareGlobals = shareGlobals,
 	}
 end

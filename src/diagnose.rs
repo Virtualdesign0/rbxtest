@@ -222,7 +222,7 @@ pub fn classify_failure(err: &str, test_name: &str) -> (FailureKind, Option<Stri
     if is_sandbox_limitation(err, test_name) {
         let hint = if err.contains("EvaluateAndRun") {
             "Test invokes Cmdr's client/server Dispatcher:EvaluateAndRun, which requires a live Cmdr session in Studio."
-        } else if err.contains("missing method") {
+        } else if err.contains("missing method") || err.contains("rbxtest does not simulate") {
             "Calls a Roblox engine method not mocked in the headless sandbox yet (not necessarily a bug in game code)."
         } else if err.contains("Timed out") {
             "Test waited on an async event or client reply that never fires in headless server-only mode."
@@ -263,6 +263,7 @@ fn is_sandbox_limitation(err: &str, test_name: &str) -> bool {
     }
     let lower_name = test_name.to_ascii_lowercase();
     lower_err.contains("attempt to call missing method")
+        || lower_err.contains("rbxtest does not simulate")
         || lower_err.contains("evaluateandrun")
         || lower_err.contains("timed out after")
         || lower_err.contains("modelstreamingmode")

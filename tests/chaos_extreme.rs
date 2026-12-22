@@ -287,7 +287,8 @@ describe("2500+ Extreme Sandbox Chaos", function()
 			local cf = CFrame.lookAt(a, b)
 			local inv = cf:Inverse()
 			local prod = cf * inv
-			expect(prod:FuzzyEq(CFrame.identity, 1e-2)).toBe(true)
+			-- 32-bit numbers: the error grows with the distance from the origin.
+			expect(prod:FuzzyEq(CFrame.identity, 1e-2 + a.Magnitude * 1e-6)).toBe(true)
 			local axis, angle = cf:ToAxisAngle()
 			expect(typeof(axis)).toBe("Vector3")
 			expect(type(angle)).toBe("number")
@@ -317,9 +318,14 @@ describe("2500+ Extreme Sandbox Chaos", function()
 
 		local hexCases = { "", "#", "FFF", "FFFFFF", "#ff00aa", "ZZZZZZ", "#1234567890", "000000", "abc" }
 		for i = 1, 120 do
-			local c = Color3.fromHex(hexCases[((i - 1) % #hexCases) + 1])
+			local hex = hexCases[((i - 1) % #hexCases) + 1]
+			local digits = string.gsub(hex, "^#", "")
+			local isValid = (#digits == 3 or #digits == 6) and string.find(digits, "%X") == nil
+			local ok, result = pcall(Color3.fromHex, hex)
+			expect(ok).toBe(isValid)
+			local c = if ok then result else Color3.new()
 			expect(typeof(c)).toBe("Color3")
-			expect(type(c:ToHex())).toBe("string")
+			expect(#c:ToHex()).toBe(6)
 			local hsv = Color3.fromHSV(nextNum() * 3 - 1, nextNum(), nextNum())
 			local _ = c:Lerp(hsv, nextNum())
 			local rgb = Color3.fromRGB(i % 256, (i * 7) % 256, (i * 13) % 256)

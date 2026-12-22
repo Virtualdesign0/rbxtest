@@ -9,6 +9,7 @@ pub mod html_report;
 pub mod mcp;
 pub mod mutate;
 pub mod project;
+pub mod reflection;
 pub mod reporter;
 pub mod runner;
 pub mod runtime;

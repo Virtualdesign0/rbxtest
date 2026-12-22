@@ -61,7 +61,8 @@ pub fn execute_bench(args: &BenchArgs) -> Result<bool> {
     } else {
         RbxtestConfig::load(&scan_root)?
     };
-    let limits = VmLimits::from_sources(None, config.timeout_ms, None, config.max_memory_mb);
+    let limits = VmLimits::from_sources(None, config.timeout_ms, None, config.max_memory_mb)
+        .with_strict_instances(config.strict_instances);
     let luaurc_aliases = if target_is_dom {
         std::collections::BTreeMap::new()
     } else {

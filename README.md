@@ -166,17 +166,16 @@ rbxtest ui                                          # open the full-screen termi
 
 ### Virtual time and Roblox runtime
 
-Test cooldowns, daily rewards, MemoryStore TTL expiration, and retry backoff without waiting on wall-clock time. The sandbox provides `Players`, `DataStoreService`, `MemoryStoreService`, `RunService`, `HttpService`, `CollectionService`, `MarketplaceService`, `MessagingService`, `LogService`, `Workspace`, and `game:BindToClose` driven by one virtual clock.
+Test cooldowns, daily rewards, MemoryStore TTL expiration, and retry backoff without waiting on wall-clock time. The sandbox provides `Players`, `DataStoreService`, `MemoryStoreService`, `RunService`, `HttpService`, `CollectionService`, `MarketplaceService`, `MessagingService`, `LogService`, `Workspace`, and `game:BindToClose` driven by one virtual clock. Classes, properties, defaults and enums come from Roblox's API data, so a typo in a property name fails the test.
 
 ```luau
 --!strict
 describe("PassiveIncomeService", function()
 	test("pays 25 coins every 10 seconds across one minute", function()
-		local Players = game:GetService("Players")
-		local player = Players:Add("Hero", 101)
+		local player = sandbox.Players:Add("Hero", 101)
 
 		sandbox.Clock:Advance(60)
-		expect(player.Coins).toBe(150)
+		expect(player:GetAttribute("Coins")).toBe(150)
 	end)
 end)
 ```
@@ -317,7 +316,7 @@ rbxtest bench --compare bench-baseline.json --threshold 15
 
 - Rojo (`default.project.json`), non-Rojo `[roots]` in `rbxtest.toml`, binary and XML place/model files (`.rbxl`, `.rbxlx`, `.rbxm`, `.rbxmx`).
 - Pesde (`pesde.toml`, `roblox_packages`, `luau_packages`, `lune_packages`) and `.luaurc` require aliases.
-- Vitest-style `*.spec.luau`, TestEZ specs, and in-game Cmdr `*TestServer.luau` suites.
+- Vitest-style `*.spec.luau`, TestEZ and Jest-Lua specs as they are, and in-game Cmdr `*TestServer.luau` suites.
 - Embedded `types/rbxtest.d.luau` definitions for `--!strict` checking with `luau-lsp`.
 - Optional dependency-free VS Code extension under [`editors/vscode/`](editors/vscode/README.md) with Test Explorer, inline coverage highlights, and workspace trust checks.
 

@@ -34,6 +34,9 @@ pub struct RbxtestConfig {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub max_memory_mb: Option<u64>,
+    /// `false` turns off the errors for classes, members and enum items that Roblox does not have.
+    #[serde(default)]
+    pub strict_instances: Option<bool>,
 }
 
 impl RbxtestConfig {
@@ -68,6 +71,59 @@ impl RbxtestConfig {
     }
 }
 
+/// `.luaurc` and Rojo project files can have comments and commas before a closing bracket.
+/// This replaces them with spaces, so that error positions stay right.
+pub fn strict_json(raw: &str) -> String {
+    let mut out: Vec<char> = raw.trim_start_matches('\u{FEFF}').chars().collect();
+    let mut last_comma = None;
+    let mut i = 0;
+    while i < out.len() {
+        match (out[i], out.get(i + 1)) {
+            ('"', _) => {
+                last_comma = None;
+                i += 1;
+                while i < out.len() && out[i] != '"' {
+                    i += if out[i] == '\\' { 2 } else { 1 };
+                }
+            }
+            ('/', Some('/')) => {
+                while i < out.len() && out[i] != '\n' {
+                    out[i] = ' ';
+                    i += 1;
+                }
+                continue;
+            }
+            ('/', Some('*')) => {
+                let mut closed = false;
+                out[i] = ' ';
+                out[i + 1] = ' ';
+                i += 2;
+                while i < out.len() && !closed {
+                    closed = out[i] == '*' && out.get(i + 1) == Some(&'/');
+                    if closed {
+                        out[i + 1] = ' ';
+                    }
+                    if out[i] != '\n' {
+                        out[i] = ' ';
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            (',', _) => last_comma = Some(i),
+            (']' | '}', _) => {
+                if let Some(comma) = last_comma.take() {
+                    out[comma] = ' ';
+                }
+            }
+            (c, _) if !c.is_whitespace() => last_comma = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    out.into_iter().collect()
+}
+
 #[derive(Debug, Deserialize)]
 struct LuaurcFile {
     #[serde(default)]
@@ -91,8 +147,7 @@ pub fn load_luaurc_aliases(workspace_root: &Path) -> BTreeMap<String, String> {
         return aliases;
     }
     if let Ok(raw) = fs::read_to_string(&path)
-        && let Ok(parsed) =
-            serde_json::from_str::<LuaurcFile>(raw.strip_prefix('\u{FEFF}').unwrap_or(&raw))
+        && let Ok(parsed) = serde_json::from_str::<LuaurcFile>(&strict_json(&raw))
     {
         for (k, v) in parsed.aliases {
             let normalized = v.replace('\\', "/").trim_end_matches('/').to_string();

@@ -1,5 +1,7 @@
+use super::json;
 use crate::coverage::{CoverageReport, FileCoverage};
 use crate::project::{VirtualNode, load_project_tree, relative_posix_path};
+use crate::reflection::{self, Member};
 use crate::reporter::{SpecFileResult, TestCaseResult, TestStatus};
 use mlua::chunk::{ChunkMode, Compiler};
 use mlua::{ErrorContext, Function, Lua, LuaSerdeExt, RegistryKey, Table, Value};
@@ -12,9 +14,11 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
 
 const LUAU_SIGNAL: &str = include_str!("../../luau/signal.luau");
 const LUAU_DATATYPES: &str = include_str!("../../luau/datatypes.luau");
@@ -23,6 +27,9 @@ const LUAU_SERVICES: &str = include_str!("../../luau/services.luau");
 const LUAU_CLOUD: &str = include_str!("../../luau/cloud.luau");
 const LUAU_LIMITS: &str = include_str!("../../luau/limits.luau");
 const LUAU_CHAOS: &str = include_str!("../../luau/chaos.luau");
+const LUAU_JEST: &str = include_str!("../../luau/jest.luau");
+const LUAU_CLASSES: &str = include_str!("../../luau/classes.luau");
+const LUAU_QUERY: &str = include_str!("../../luau/query.luau");
 const LUAU_TEST_API: &str = include_str!("../../luau/test_api.luau");
 const LUAU_RUNTIME: &str = include_str!("../../luau/runtime.luau");
 
@@ -51,6 +58,8 @@ fn is_luau_extension(path: &Path) -> bool {
 pub struct VmLimits {
     pub timeout_ms: u64,
     pub max_memory_mb: u64,
+    /// Raise the errors Roblox raises for unknown classes, members and enum items.
+    pub strict_instances: bool,
 }
 
 impl Default for VmLimits {
@@ -58,6 +67,7 @@ impl Default for VmLimits {
         Self {
             timeout_ms: DEFAULT_TEST_TIMEOUT_MS,
             max_memory_mb: DEFAULT_MAX_MEMORY_MB,
+            strict_instances: true,
         }
     }
 }
@@ -76,6 +86,14 @@ impl VmLimits {
             max_memory_mb: cli_max_memory_mb
                 .or(config_max_memory_mb)
                 .unwrap_or(DEFAULT_MAX_MEMORY_MB),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_strict_instances(self, strict: Option<bool>) -> Self {
+        Self {
+            strict_instances: strict.unwrap_or(true),
+            ..self
         }
     }
 
@@ -733,6 +751,9 @@ fn load_embedded_modules(lua: &Lua) -> mlua::Result<Table> {
         ("cloud", LUAU_CLOUD),
         ("limits", LUAU_LIMITS),
         ("chaos", LUAU_CHAOS),
+        ("jest", LUAU_JEST),
+        ("query", LUAU_QUERY),
+        ("classes", LUAU_CLASSES),
         ("test_api", LUAU_TEST_API),
     ] {
         embedded.set(name, load_internal_module(lua, name, source)?)?;
@@ -741,8 +762,21 @@ fn load_embedded_modules(lua: &Lua) -> mlua::Result<Table> {
 }
 
 fn load_internal_module(lua: &Lua, name: &str, source: &str) -> mlua::Result<Function> {
-    lua.load(source)
+    // Every spec file gets its own VM, so compile these large files only once per run.
+    static COMPILED: Mutex<BTreeMap<String, Arc<Vec<u8>>>> = Mutex::new(BTreeMap::new());
+    let mut compiled = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+    let bytecode = match compiled.get(name) {
+        Some(bytecode) => Arc::clone(bytecode),
+        None => {
+            let bytecode = Arc::new(Compiler::new().compile(source)?);
+            compiled.insert(name.to_owned(), Arc::clone(&bytecode));
+            bytecode
+        }
+    };
+    drop(compiled);
+    lua.load(bytecode.as_slice())
         .set_name(format!("@rbxtest/{name}.luau"))
+        .set_mode(ChunkMode::Binary)
         .into_function()
         .with_context(|_| format!("Failed to compile embedded {name}.luau"))
 }
@@ -938,17 +972,91 @@ fn build_host_bridge(
     })?;
     host.set("writeSnapshot", write_snapshot)?;
 
-    let json_encode = lua.create_function(|_, value: Value| {
-        serde_json::to_string(&value).map_err(|e| mlua::Error::external(e.to_string()))
-    })?;
-    host.set("jsonEncode", json_encode)?;
+    host.set("jsonEncode", lua.create_function(json::encode)?)?;
+    host.set("jsonDecode", lua.create_function(json::decode)?)?;
 
-    let json_decode = lua.create_function(|lua, raw: String| {
-        let parsed: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|e| mlua::Error::external(e.to_string()))?;
-        lua.to_value(&parsed)
+    let class_info = lua.create_function(|lua, name: String| {
+        let Some(ancestors) = reflection::ancestors(&name) else {
+            return Ok(None);
+        };
+        let info = lua.create_table()?;
+        info.set("ancestors", ancestors)?;
+        info.set("isService", reflection::is_service(&name))?;
+        info.set("isAbstract", reflection::is_abstract(&name))?;
+        Ok(Some(info))
     })?;
-    host.set("jsonDecode", json_decode)?;
+    host.set("classInfo", class_info)?;
+    host.set("strictInstances", limits.strict_instances)?;
+    host.set("robloxVersion", reflection::roblox_version())?;
+
+    // Returns the kind of the member, then the type and the default value of a property. For an old
+    // name of a property the kind is "Alias", followed by the name of today.
+    let class_member = lua.create_function(|lua, (class_name, name): (String, String)| {
+        Ok(match reflection::member(&class_name, &name) {
+            Some(Member::Property { type_name, default }) => (
+                Some("Property"),
+                Some(type_name),
+                default.map(|value| lua.to_value(&value)).transpose()?,
+            ),
+            Some(Member::Alias(name)) => (Some("Alias"), Some(name.to_string()), None),
+            Some(Member::Other(kind)) => (Some(kind.name()), None, None),
+            None => (None, None, None),
+        })
+    })?;
+    host.set("classMember", class_member)?;
+
+    let enum_items = lua.create_function(|_, name: String| {
+        Ok(reflection::enum_items(&name)
+            .map(|items| items.into_iter().unzip::<_, _, Vec<_>, Vec<_>>())
+            .map_or((None, None, None), |(names, values)| {
+                let old_names: BTreeMap<_, _> =
+                    reflection::old_enum_names(&name).into_iter().collect();
+                (Some(names), Some(values), Some(old_names))
+            }))
+    })?;
+    host.set("enumItems", enum_items)?;
+
+    let enum_names = lua.create_function(|_, ()| Ok(reflection::enum_names()))?;
+    host.set("enumNames", enum_names)?;
+
+    // `Vector3` is Luau's vector type, and only the host can give a built-in type a metatable.
+    let set_vector_metatable = lua.create_function(|lua, metatable: Table| {
+        lua.set_type_metatable::<mlua::Vector>(Some(metatable));
+        Ok(())
+    })?;
+    host.set("setVectorMetatable", set_vector_metatable)?;
+
+    let split_graphemes = lua.create_function(|_, text: String| {
+        Ok(text
+            .grapheme_indices(true)
+            .map(|(start, cluster)| start + cluster.len())
+            .collect::<Vec<_>>())
+    })?;
+    host.set("graphemeEnds", split_graphemes)?;
+    let nfc = lua.create_function(|_, text: String| Ok(text.nfc().collect::<String>()))?;
+    host.set("nfcNormalize", nfc)?;
+    let nfd = lua.create_function(|_, text: String| Ok(text.nfd().collect::<String>()))?;
+    host.set("nfdNormalize", nfd)?;
+
+    let brick_color = lua.create_function(|_, key: Value| {
+        let color = match &key {
+            Value::String(name) => reflection::brick_color_by_name(&name.to_str()?),
+            Value::Integer(number) => u16::try_from(*number)
+                .ok()
+                .and_then(reflection::brick_color_by_number),
+            Value::Number(number) => reflection::brick_color_by_number(*number as u16),
+            Value::Table(rgb) => Some(reflection::nearest_brick_color(
+                rgb.get(1)?,
+                rgb.get(2)?,
+                rgb.get(3)?,
+            )),
+            _ => None,
+        };
+        Ok(color.map_or((None, None, None), |color| {
+            (Some(color.name), Some(color.number), Some(color.rgb))
+        }))
+    })?;
+    host.set("brickColor", brick_color)?;
 
     let gen_guid = lua.create_function(|_, wrap_braces: Option<bool>| {
         let guid = generate_uuid_v4();
@@ -1023,7 +1131,14 @@ fn build_host_bridge(
                     Ok(out)
                 }
                 Err(err) => {
-                    let is_oom = matches!(&err, mlua::Error::MemoryError(_));
+                    // Test bodies run in their own thread, which turns the error into a plain message.
+                    let is_oom = match &err {
+                        mlua::Error::MemoryError(_) => true,
+                        mlua::Error::RuntimeError(s) => {
+                            s.lines().next() == Some("not enough memory")
+                        }
+                        _ => false,
+                    };
                     if is_oom {
                         let _ = lua.gc_collect();
                     }
@@ -1034,6 +1149,9 @@ fn build_host_bridge(
                             } else {
                                 format_memory_limit_error(mem_limit, detail)
                             }
+                        }
+                        mlua::Error::RuntimeError(s) if is_oom => {
+                            format_memory_limit_error(mem_limit, s)
                         }
                         mlua::Error::RuntimeError(s) => s
                             .split_once("\nstack traceback:")

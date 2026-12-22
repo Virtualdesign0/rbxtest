@@ -1,4 +1,6 @@
+use crate::config::strict_json;
 use crate::project::{VirtualNode, confine_existing_path, dom, relative_posix_path};
+use crate::reflection::resolve_rojo_value;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -76,9 +78,8 @@ fn parse_rojo_json_str_inner(
     if depth > MAX_ROJO_DEPTH {
         anyhow::bail!("Rojo project nesting exceeds maximum depth ({MAX_ROJO_DEPTH})");
     }
-    let clean = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     let project: RojoProjectFile =
-        serde_json::from_str(clean).context("Invalid Rojo project JSON")?;
+        serde_json::from_str(&strict_json(raw)).context("Invalid Rojo project JSON")?;
     parse_tree_node_inner(
         &project.name,
         &project.tree,
@@ -519,7 +520,7 @@ fn apply_properties(node: &mut VirtualNode, props: &Map<String, Value>) {
             if let Some(attr_obj) = value.as_object() {
                 for (ak, av) in attr_obj {
                     node.attributes
-                        .insert(ak.clone(), unwrap_rojo_typed_value(av));
+                        .insert(ak.clone(), resolve_rojo_value("", "", av));
                 }
             }
             continue;
@@ -536,24 +537,11 @@ fn apply_properties(node: &mut VirtualNode, props: &Map<String, Value>) {
             }
             continue;
         }
-        node.properties
-            .insert(key.clone(), unwrap_rojo_typed_value(value));
+        node.properties.insert(
+            key.clone(),
+            resolve_rojo_value(&node.class_name, key, value),
+        );
     }
-}
-
-fn unwrap_rojo_typed_value(val: &Value) -> Value {
-    if let Some(obj) = val.as_object()
-        && obj.len() == 1
-        && let Some((type_name, inner)) = obj.iter().next()
-    {
-        match type_name.as_str() {
-            "String" | "Bool" | "Int32" | "Int64" | "Float32" | "Float64" => {
-                return inner.clone();
-            }
-            _ => {}
-        }
-    }
-    val.clone()
 }
 
 fn json_to_luau(val: &Value, depth: usize) -> Result<String> {

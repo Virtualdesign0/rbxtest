@@ -189,15 +189,16 @@ rule("GetAsync is cached for 4 seconds and UseCache = false skips it", function(
 	expect(store:GetAsync("missing")).toBeNil()
 	local before = os.clock()
 	store:GetAsync("k")
-	expect(os.clock()).toBe(before)
+	-- Reading the clock itself moves it by a microsecond.
+	expect(os.clock() - before).toBeLessThan(0.001)
 	local options = Instance.new("DataStoreGetOptions")
 	options.UseCache = false
 	store:GetAsync("k", options)
-	expect(os.clock()).toBeGreaterThan(before)
+	expect(os.clock() - before).toBeGreaterThan(0.001)
 	task.wait(5)
 	before = os.clock()
 	store:GetAsync("k")
-	expect(os.clock()).toBeGreaterThan(before)
+	expect(os.clock() - before).toBeGreaterThan(0.001)
 end)
 
 rule("UpdateAsync retries conflicts, cancels on nil and refuses to yield", function()
@@ -525,4 +526,51 @@ test.chaos("throttled saves die with their server", {
 "#,
     );
     assert!(ok, "{text}");
+}
+
+#[test]
+fn every_frame_signal_fires_in_order_and_on_simulated_servers() {
+    let (passed, report) = run(
+        "frame_signals",
+        r#"
+local RunService = game:GetService("RunService")
+test("order within one frame", function()
+	local order = {}
+	for _, name in { "Heartbeat", "PostSimulation", "PreSimulation", "Stepped", "PreAnimation" } do
+		RunService[name]:Connect(function() table.insert(order, name) end)
+	end
+	sandbox.Clock:Step(1 / 60)
+	expect(table.concat(order, " ")).toBe("PreAnimation Stepped PreSimulation PostSimulation Heartbeat")
+end)
+for _, name in { "PreAnimation", "PreSimulation", "PostSimulation", "PreRender", "RenderStepped" } do
+	test(name .. " alone makes the clock run frames", function()
+		sandbox.reset()
+		local count = 0
+		game:GetService("RunService")[name]:Connect(function() count += 1 end)
+		sandbox.Clock:Advance(1)
+		expect(count > 50).toBe(true)
+	end)
+end
+-- Some save libraries send their requests from PostSimulation.
+test.chaos("a save queue driven by PostSimulation works", {
+	runs = 10,
+	faults = false,
+	start = function()
+		local waiting = {}
+		game:GetService("Players").PlayerAdded:Connect(function(player) table.insert(waiting, player) end)
+		game:GetService("RunService").PostSimulation:Connect(function()
+			local player = table.remove(waiting)
+			if player then require("ServerScriptService.Safe").earn(player) end
+		end)
+	end,
+	actions = { idle = function() end },
+	check = function(world)
+		for _, player in world.players do
+			world:WaitUntil(function() return require("ServerScriptService.Safe").read(player) > 0 end, 30)
+		end
+	end,
+})
+"#,
+    );
+    assert!(passed, "{report}");
 }

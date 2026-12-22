@@ -430,7 +430,7 @@ fn ai_mode_produces_classified_markdown_with_code_frames() {
 	end)
 	test("sandbox missing method", function()
 		local p = Instance.new("Part")
-		p:SomeStudioOnlyMethod()
+		p:GetTouchingParts()
 	end)
 end)"#,
     )
@@ -1004,7 +1004,7 @@ fn doctor_completions_and_open_cloud_dry_run_work_cleanly() {
         r#"describe("StudioOnly", function()
 	test("needs live engine method", function()
 		local p = Instance.new("Part")
-		p:SomeStudioOnlyMethod()
+		p:GetTouchingParts()
 	end)
 end)"#,
     )

@@ -4,6 +4,65 @@ local host, embedded, defaultTree, workspaceRoot, luaurcAliases, quietPrint = ..
 -- server has its own scheduler on the same world, so killing a server drops only its threads.
 local activeWorld = nil
 
+-- An error in a spawned thread or an event handler does not stop the code that started it, as in
+-- Roblox. It is kept here, and the running test fails with it when the test ends.
+local backgroundErrors = {}
+
+-- Luau adds the line to an error of a script, but not to one that rbxtest itself raises. This adds
+-- the line of the script that made the call. `thread` is a dead coroutine, or nil for this one.
+local function withUserLine(message, thread)
+	if
+		type(message) ~= "string"
+		or message == "not enough memory"
+		or string.find(message, host.timeoutMarker, 1, true)
+		or string.find(message, host.memoryLimitMarker, 1, true)
+	then
+		return message
+	end
+	local own = string.match(message, "^rbxtest/[%w_]+%.luau:%d+: (.*)$")
+	if own then
+		message = own
+	else
+		local firstLine = string.match(message, "^[^\n]*")
+		if string.find(firstLine, "%.luau?:%d") or string.find(firstLine, "%.rbx[lm]x?::.*:%d") then
+			return message
+		end
+	end
+	local level = if thread then 0 else 1
+	while true do
+		local source, line
+		if thread then
+			source, line = debug.info(thread, level, "sl")
+		else
+			source, line = debug.info(level, "sl")
+		end
+		if source == nil then
+			return message
+		elseif line > 0 and string.sub(source, 1, 8) ~= "rbxtest/" then
+			return string.format("%s:%d: %s", source, line, message)
+		end
+		level += 1
+	end
+end
+
+local function takeBackgroundError(from)
+	local first = backgroundErrors[(from or 0) + 1]
+	for i = #backgroundErrors, (from or 0) + 1, -1 do
+		backgroundErrors[i] = nil
+	end
+	return first
+end
+
+-- For calls that run other threads on purpose, such as Clock:Advance: their errors belong to the call.
+local function raiseBackgroundError(run, ...)
+	local known = #backgroundErrors
+	run(...)
+	local message = takeBackgroundError(known)
+	if message then
+		error(message, 0)
+	end
+end
+
 local function createWorld()
 	return {
 		now = 0,
@@ -15,6 +74,55 @@ local function createWorld()
 		frame = 1 / 60,
 		current = nil,
 	}
+end
+
+-- In the order Roblox fires them. Only Stepped also gets the time.
+local FRAME_SIGNALS =
+	{ "PreAnimation", "Stepped", "PreSimulation", "PostSimulation", "Heartbeat", "PreRender", "RenderStepped" }
+
+-- `world.timers` is a binary heap with the next timer first. Timers of dead or cancelled threads
+-- stay in it until they come up.
+local function isEarlier(a, b)
+	return a.wakeAt < b.wakeAt or (a.wakeAt == b.wakeAt and a.order < b.order)
+end
+
+local function pushTimer(timers, timer)
+	local index = #timers + 1
+	while index > 1 do
+		local parent = index // 2
+		if not isEarlier(timer, timers[parent]) then
+			break
+		end
+		timers[index] = timers[parent]
+		index = parent
+	end
+	timers[index] = timer
+end
+
+local function popTimer(timers)
+	local first = timers[1]
+	local count = #timers - 1
+	local last = timers[count + 1]
+	timers[count + 1] = nil
+	if count == 0 then
+		return first
+	end
+	local index = 1
+	while true do
+		local child = index * 2
+		if child > count then
+			break
+		elseif child < count and isEarlier(timers[child + 1], timers[child]) then
+			child += 1
+		end
+		if not isEarlier(timers[child], last) then
+			break
+		end
+		timers[index] = timers[child]
+		index = child
+	end
+	timers[index] = last
+	return first
 end
 
 local function createScheduler(world, owner)
@@ -42,16 +150,26 @@ local function createScheduler(world, owner)
 		local ok, err = coroutine.resume(thread, ...)
 		world.current = previous
 		if not ok then
+			local message = tostring(withUserLine(err, thread))
 			if owner.onError then
-				owner.onError(tostring(err))
+				owner.onError(message)
+			elseif
+				string.find(message, host.timeoutMarker, 1, true)
+				or string.find(message, host.memoryLimitMarker, 1, true)
+			then
+				error(message, 0)
 			else
-				error(tostring(err), 0)
+				table.insert(backgroundErrors, message)
 			end
 		end
 	end
 
 	function scheduler.now()
 		return world.now
+	end
+
+	function scheduler.frame()
+		return world.frame
 	end
 
 	function scheduler.bindRunService(rs)
@@ -62,10 +180,40 @@ local function createScheduler(world, owner)
 		resumeSafe(thread, ...)
 	end
 
+	local function toThread(name, position, target)
+		local kind = type(target)
+		if kind == "thread" then
+			return target
+		elseif kind == "function" then
+			return coroutine.create(target)
+		end
+		local fn = scheduler.toFunction(target)
+		if fn == nil then
+			error(
+				string.format(
+					"invalid argument #%d to '%s' (function or thread expected, got %s)",
+					position,
+					name,
+					kind
+				),
+				0
+			)
+		end
+		return coroutine.create(fn)
+	end
+
+	-- A mock is a table that can be called, but it stands for a function.
+	function scheduler.toFunction(value)
+		if type(value) == "table" and rawget(value, "_isMock") then
+			return function(...)
+				return value(...)
+			end
+		end
+		return if type(value) == "function" then value else nil
+	end
+
 	function scheduler.spawn(fnOrThread, ...)
-		local thread = if type(fnOrThread) == "thread"
-			then fnOrThread
-			else coroutine.create(fnOrThread)
+		local thread = toThread("spawn", 1, fnOrThread)
 		if onThreadCreated then
 			onThreadCreated(thread)
 		end
@@ -74,9 +222,7 @@ local function createScheduler(world, owner)
 	end
 
 	function scheduler.defer(fnOrThread, ...)
-		local thread = if type(fnOrThread) == "thread"
-			then fnOrThread
-			else coroutine.create(fnOrThread)
+		local thread = toThread("defer", 1, fnOrThread)
 		if onThreadCreated then
 			onThreadCreated(thread)
 		end
@@ -85,15 +231,13 @@ local function createScheduler(world, owner)
 	end
 
 	function scheduler.delay(duration, fnOrThread, ...)
-		local thread = if type(fnOrThread) == "thread"
-			then fnOrThread
-			else coroutine.create(fnOrThread)
+		local thread = toThread("delay", 2, fnOrThread)
 		if onThreadCreated then
 			onThreadCreated(thread)
 		end
 		world.order += 1
 		local waitSecs = math.max(0, tonumber(duration) or 0)
-		table.insert(world.timers, {
+		pushTimer(world.timers, {
 			wakeAt = world.now + waitSecs,
 			startedAt = world.now,
 			order = world.order,
@@ -123,7 +267,7 @@ local function createScheduler(world, owner)
 		if wakeAt - world.now < waitSecs then
 			wakeAt += 1e-9
 		end
-		table.insert(world.timers, {
+		pushTimer(world.timers, {
 			wakeAt = wakeAt,
 			startedAt = world.now,
 			order = world.order,
@@ -141,12 +285,6 @@ local function createScheduler(world, owner)
 			cancelled[thread] = true
 			if coroutine.status(thread) == "suspended" then
 				pcall(coroutine.close, thread)
-			end
-			local timers = world.timers
-			for i = #timers, 1, -1 do
-				if timers[i].thread == thread then
-					table.remove(timers, i)
-				end
 			end
 		end
 	end
@@ -167,51 +305,46 @@ local function createScheduler(world, owner)
 		end
 	end
 
-	local function popNextDueTimer(limitTime)
+	local function isAlive(timer)
+		return not timer.owner.dead and not cancelled[timer.thread] and coroutine.status(timer.thread) ~= "dead"
+	end
+
+	-- The next timer whose thread still exists. It stays in the heap.
+	local function nextTimer()
 		local timers = world.timers
-		local bestIdx = nil
-		local best = nil
-		local i = 1
-		while i <= #timers do
-			local t = timers[i]
-			if t.owner.dead or cancelled[t.thread] or coroutine.status(t.thread) == "dead" then
-				table.remove(timers, i)
-				continue
-			end
-			if t.wakeAt <= limitTime + 1e-12 then
-				if not best or t.wakeAt < best.wakeAt or (t.wakeAt == best.wakeAt and t.order < best.order) then
-					best = t
-					bestIdx = i
-				end
-			end
-			i += 1
+		while timers[1] ~= nil and not isAlive(timers[1]) do
+			popTimer(timers)
 		end
-		if bestIdx then
-			table.remove(timers, bestIdx)
-			return best
+		return timers[1]
+	end
+
+	local function popNextDueTimer(limitTime)
+		local timer = nextTimer()
+		if timer == nil or timer.wakeAt > limitTime + 1e-12 then
+			return nil
 		end
-		return nil
+		return popTimer(world.timers)
 	end
 
 	function scheduler.drainTimersUpTo(targetTime)
 		local guard = 0
 		while true do
 			scheduler.flushDeferred()
-			local nextTimer = popNextDueTimer(targetTime)
-			if not nextTimer then
+			local timer = popNextDueTimer(targetTime)
+			if not timer then
 				break
 			end
 			guard += 1
 			if guard > 100000 then
 				error("Clock:Advance exceeded 100,000 scheduled wakeups (possible infinite wait(0) loop)", 2)
 			end
-			if nextTimer.wakeAt > world.now then
-				world.now = nextTimer.wakeAt
+			if timer.wakeAt > world.now then
+				world.now = timer.wakeAt
 			end
-			if nextTimer.isWait then
-				nextTimer.resume(nextTimer.thread, world.now - nextTimer.startedAt)
+			if timer.isWait then
+				timer.resume(timer.thread, world.now - timer.startedAt)
 			else
-				nextTimer.resume(nextTimer.thread, table.unpack(nextTimer.args, 1, nextTimer.args.n))
+				timer.resume(timer.thread, table.unpack(timer.args, 1, timer.args.n))
 			end
 		end
 		scheduler.flushDeferred()
@@ -228,19 +361,26 @@ local function createScheduler(world, owner)
 				continue
 			end
 			local rs = bound.service
+			if bound.signals == nil then
+				bound.signals = {}
+				for index, name in FRAME_SIGNALS do
+					bound.signals[index] = rs[name]
+				end
+			end
+			-- Simulated servers never render, so they stop after Heartbeat.
+			for index = 1, if world.serversOnly then 5 else 7 do
+				local signal = bound.signals[index]
+				if not signal:HasListeners() then
+					continue
+				elseif index == 2 then
+					signal:Fire(world.now, delta)
+				else
+					signal:Fire(delta)
+				end
+			end
 			if world.serversOnly then
-				-- Simulated servers never render, and firing unused signals adds up over thousands of runs.
-				if rs.Stepped:HasListeners() then
-					rs.Stepped:Fire(world.now, delta)
-				end
-				if rs.Heartbeat:HasListeners() then
-					rs.Heartbeat:Fire(delta)
-				end
 				continue
 			end
-			rs.Stepped:Fire(world.now, delta)
-			rs.Heartbeat:Fire(delta)
-			rs.RenderStepped:Fire(delta)
 			if rs._RunRenderBindings then
 				rs:_RunRenderBindings(delta)
 			end
@@ -251,19 +391,20 @@ local function createScheduler(world, owner)
 		end
 	end
 
+	local function hasFrameListeners()
+		for i = 1, #world.runServices do
+			local bound = world.runServices[i]
+			if not bound.owner.dead and bound.service:_HasFrameListeners(world.serversOnly) then
+				return true
+			end
+		end
+		return false
+	end
+
 	function scheduler.advance(dt, step)
 		assert(type(dt) == "number" and dt >= 0, "Clock:Advance expects a non-negative number of seconds")
 		local target = world.now + dt
-		local hasFrameListeners = false
-		for i = 1, #world.runServices do
-			local bound = world.runServices[i]
-			if not bound.owner.dead and (bound.service.Heartbeat:HasListeners() or bound.service.Stepped:HasListeners()) then
-				hasFrameListeners = true
-				break
-			end
-		end
-
-		if step ~= nil or hasFrameListeners then
+		if step ~= nil or hasFrameListeners() then
 			assert(step == nil or step > 0, "Clock:Advance step must be > 0")
 			while true do
 				if world.pickFrame then
@@ -285,11 +426,50 @@ local function createScheduler(world, owner)
 		end
 	end
 
-	function scheduler.reset()
-		local pending = table.clone(world.timers)
-		for i = 1, #pending do
-			scheduler.cancel(pending[i].thread)
+	-- Moves the clock from one event to the next until `isDone` returns true. Returns false when
+	-- nothing is left that could change the answer, or after `maxSeconds`.
+	function scheduler.runUntil(isDone, maxSeconds)
+		local limit = world.now + maxSeconds
+		while true do
+			scheduler.flushDeferred()
+			if isDone() then
+				return true
+			end
+			if world.now >= limit then
+				return false
+			end
+			local timer = nextTimer()
+			local nextWake = if timer then timer.wakeAt else math.huge
+			if hasFrameListeners() then
+				scheduler.stepFrame(world.frame)
+			elseif nextWake <= limit then
+				scheduler.drainTimersUpTo(math.max(nextWake, world.now))
+			else
+				return false
+			end
 		end
+	end
+
+	-- The seconds until each waiting thread goes on, shortest first.
+	function scheduler.pendingWakes()
+		local wakes = {}
+		for _, timer in world.timers do
+			if isAlive(timer) then
+				table.insert(wakes, math.max(0, timer.wakeAt - world.now))
+			end
+		end
+		table.sort(wakes)
+		return wakes
+	end
+
+	function scheduler.clearTimers()
+		for _, timer in world.timers do
+			scheduler.cancel(timer.thread)
+		end
+	end
+
+	function scheduler.reset()
+		scheduler.clearTimers()
 		table.clear(world.timers)
 		table.clear(world.deferred)
 		world.now = 0
@@ -301,13 +481,16 @@ end
 
 local SignalFactory = embedded.signal()
 local DataTypesFactory = embedded.datatypes()
-local BaseDataTypes = DataTypesFactory(nil)
+local BaseDataTypes = DataTypesFactory(host)
 local InstanceFactory = embedded.instance()
+local queryDescendants = embedded.query()()
+local ClassesFactory = embedded.classes()
 local ServicesFactory = embedded.services()
 local TestApiFactory = embedded.test_api()
-local CloudFactory = embedded.cloud()
-local ChaosFactory = embedded.chaos()
 local Limits = embedded.limits()()
+local Cloud = embedded.cloud()(host, Limits)
+local ChaosFactory = embedded.chaos()
+local JestFactory = embedded.jest()
 local origOs = os
 local origDebug = debug
 local aliases = luaurcAliases or {}
@@ -362,15 +545,29 @@ local function expandStringRequire(target, callerPath)
 	return normalizePosixPath(target)
 end
 
+-- A mock stands in for a function, so code that checks its callbacks accepts it.
 local function rbxTypeof(v)
-	local mt = getmetatable(v)
-	if type(mt) == "table" then
-		local rbxType = rawget(mt, "__rbxtype")
-		if type(rbxType) == "string" then
-			return rbxType
-		end
+	return if type(v) == "table" and rawget(v, "_isMock") then "function" else BaseDataTypes.typeof(v)
+end
+
+-- The `type` of sandbox code: objects that are userdata in Roblox are tables with a metatable here.
+local function rbxType(v)
+	local kind = type(v)
+	if kind == "table" then
+		local name = rbxTypeof(v)
+		return if name == "table" or name == "function" then name else "userdata"
 	end
-	return type(v)
+	return kind
+end
+
+-- Specs written for Jest-Lua load their functions with `require(...JestGlobals)`. They get the
+-- ones of rbxtest, whether the package is installed or not.
+local jestGlobals = nil
+local function isJestGlobals(target)
+	if type(target) == "string" then
+		return string.match(target, "([^/%.]*)$") == "JestGlobals"
+	end
+	return rbxTypeof(target) == "Instance" and target.Name == "JestGlobals"
 end
 
 local function createSandboxEnv(tree, world, owner)
@@ -382,12 +579,15 @@ local function createSandboxEnv(tree, world, owner)
 		return BaseDataTypes.DateTime.fromUnixTimestampMillis((1700000000 + scheduler.now()) * 1000)
 	end
 	DataTypes.DateTime = sandboxDateTime
-	local InstanceModule = InstanceFactory(Signal, DataTypes, scheduler)
-	local createDataModel = ServicesFactory(InstanceModule, Signal, DataTypes, scheduler, host)
+	local InstanceModule = InstanceFactory(Signal, DataTypes, scheduler, host, queryDescendants)
+	InstanceModule.setClassRules(ClassesFactory(Signal, DataTypes, scheduler, InstanceModule))
+	local createDataModel = ServicesFactory(InstanceModule, Signal, DataTypes, scheduler, host, Cloud)
 	local dm = createDataModel(tree)
 
 	local moduleCache = {}
 	local loadingSet = {}
+	-- Set by `jest.mock`: module to the function that returns its replacement.
+	local mockedModules = {}
 	-- Coverage keeps every tracked chunk alive, so chaos tests track only some of their servers.
 	local trackCoverage = owner == nil or owner.trackCoverage ~= false
 
@@ -406,13 +606,13 @@ local function createSandboxEnv(tree, world, owner)
 			return scheduler.now()
 		end,
 		Advance = function(_, dt, step)
-			scheduler.advance(dt, step)
+			raiseBackgroundError(scheduler.advance, dt, step)
 		end,
 		Step = function(_, dt)
-			scheduler.stepFrame(dt)
+			raiseBackgroundError(scheduler.stepFrame, dt)
 		end,
 		Flush = function()
-			scheduler.flushDeferred()
+			raiseBackgroundError(scheduler.flushDeferred)
 		end,
 		Reset = function()
 			scheduler.reset()
@@ -441,7 +641,7 @@ local function createSandboxEnv(tree, world, owner)
 		Clock = clockApi,
 		task = taskApi,
 		Instance = {
-			new = InstanceModule.new,
+			new = InstanceModule.create,
 			fromExisting = InstanceModule.fromExisting,
 		},
 		SetContext = function(_, ctx)
@@ -461,7 +661,8 @@ local function createSandboxEnv(tree, world, owner)
 		local cur = dm.game
 		for segment in string.gmatch(pathStr, "[^./]+") do
 			if cur == dm.game then
-				cur = dm.game:GetService(segment)
+				cur = dm.game:FindFirstChild(segment)
+					or if InstanceModule.isService(segment) then dm.game:GetService(segment) else nil
 			else
 				cur = cur:FindFirstChild(segment)
 			end
@@ -517,8 +718,10 @@ local function createSandboxEnv(tree, world, owner)
 		return cur
 	end
 
-	local function requireTarget(target, callerPath, callerScript)
-		if type(target) == "string" then
+	local function requireTarget(target, callerPath, callerScript, skipMocks)
+		if jestGlobals ~= nil and isJestGlobals(target) then
+			return jestGlobals
+		elseif type(target) == "string" then
 			local relInst = resolveRelativeInstance(target, callerScript)
 			if relInst and relInst:IsA("ModuleScript") then
 				return requireTarget(relInst, callerPath, callerScript)
@@ -530,13 +733,13 @@ local function createSandboxEnv(tree, world, owner)
 			local expanded = expandStringRequire(target, callerPath)
 			local resolvedFile = host.resolveFile(expanded)
 			if not resolvedFile then
-				error("Cannot resolve module '" .. tostring(target) .. "' (checked " .. expanded .. ")", 2)
+				error("Cannot resolve module '" .. tostring(target) .. "' (checked " .. expanded .. ")", 0)
 			end
 			if moduleCache[resolvedFile] ~= nil then
 				return moduleCache[resolvedFile].value
 			end
 			if loadingSet[resolvedFile] then
-				error("Circular require detected for " .. resolvedFile, 2)
+				error("Circular require detected for " .. resolvedFile, 0)
 			end
 			loadingSet[resolvedFile] = true
 			local src = host.readFile(resolvedFile)
@@ -545,10 +748,10 @@ local function createSandboxEnv(tree, world, owner)
 					return requireTarget(t, resolvedFile, nil)
 				end,
 			}, { __index = sandboxGlobals })
-			local ok, result = pcall(function()
+			local ok, result = xpcall(function()
 				local chunk = host.compileModule(resolvedFile, src, modEnv, trackCoverage)
 				return chunk()
-			end)
+			end, withUserLine)
 			loadingSet[resolvedFile] = nil
 			if not ok then
 				error(tostring(result), 0)
@@ -562,11 +765,17 @@ local function createSandboxEnv(tree, world, owner)
 			"require() expects a ModuleScript Instance or module path string"
 		)
 
+		local mocked = if skipMocks then nil else mockedModules[target]
+		if mocked ~= nil then
+			mocked.value = if mocked.isLoaded then mocked.value else mocked.factory()
+			mocked.isLoaded = true
+			return mocked.value
+		end
 		if moduleCache[target] ~= nil then
 			return moduleCache[target].value
 		end
 		if loadingSet[target] then
-			error("Circular require detected for " .. target:GetFullName(), 2)
+			error("Circular require detected for " .. target:GetFullName(), 0)
 		end
 
 		loadingSet[target] = true
@@ -581,10 +790,10 @@ local function createSandboxEnv(tree, world, owner)
 			end,
 		}, { __index = sandboxGlobals })
 
-		local ok, result = pcall(function()
+		local ok, result = xpcall(function()
 			local chunk = host.compileModule(chunkPath, source, modEnv, trackCoverage)
 			return chunk()
-		end)
+		end, withUserLine)
 		loadingSet[target] = nil
 
 		if not ok then
@@ -595,15 +804,43 @@ local function createSandboxEnv(tree, world, owner)
 		return result
 	end
 
-	local virtualOs = table.clone(origOs)
-	virtualOs.clock = function()
-		return scheduler.now()
+	-- Two readings of a real clock are never equal, and libraries such as Fusion rely on that to
+	-- order events. The first reading at a moment is exact, later ones move on by a microsecond.
+	local function createTickingClock(offset)
+		local last = -math.huge
+		return function()
+			last = math.max(offset + scheduler.now(), last + 1e-6)
+			return last
+		end
 	end
+
+	local virtualOs = table.clone(origOs)
+	virtualOs.clock = createTickingClock(0)
 	virtualOs.time = function(t)
 		if t ~= nil then
 			return origOs.time(t)
 		end
 		return math.floor(1700000000 + scheduler.now())
+	end
+
+	local virtualUtf8 = table.clone(utf8)
+	virtualUtf8.nfcnormalize = host.nfcNormalize
+	virtualUtf8.nfdnormalize = host.nfdNormalize
+	-- Gives the first and the last byte of each character that a reader sees, such as an emoji of several codes.
+	virtualUtf8.graphemes = function(text, first, last)
+		local start = first or 1
+		local ends = host.graphemeEnds(string.sub(text, start, last or -1))
+		local index, from = 0, start
+		return function()
+			index += 1
+			local offset = ends[index]
+			if offset == nil then
+				return nil
+			end
+			local begin = from
+			from = start + offset
+			return begin, from - 1
+		end
 	end
 
 	local virtualDebug = table.clone(origDebug)
@@ -672,6 +909,42 @@ local function createSandboxEnv(tree, world, owner)
 			rootGlobals.print("[warn]", ...)
 		end
 	end
+	local function legacyDelay(duration, fn)
+		local startedAt = scheduler.now()
+		scheduler.delay(math.max(duration, scheduler.frame()), function()
+			fn(scheduler.now() - startedAt, scheduler.now())
+		end)
+	end
+
+	-- Few scripts use these, so the instances appear on the first call.
+	local globalSettings = nil
+	local function getGlobalSettings()
+		if globalSettings == nil then
+			globalSettings = InstanceModule.new("GlobalSettings")
+			local groups = { Rendering = "RenderSettings", Physics = "PhysicsSettings", Network = "NetworkSettings" }
+			for name, className in groups do
+				local group = InstanceModule.new(className)
+				group.Name = name
+				group.Parent = globalSettings
+			end
+		end
+		return globalSettings
+	end
+	local userSettings = nil
+	local function getUserSettings()
+		if userSettings == nil then
+			local gameSettings = InstanceModule.new("UserGameSettings")
+			userSettings = InstanceModule.new("UserSettings")
+			rawget(userSettings, "_state").extras.GetService = function(_, name)
+				if name ~= "UserGameSettings" then
+					error("'" .. tostring(name) .. "' is not a valid Service name", 2)
+				end
+				return gameSettings
+			end
+		end
+		return userSettings
+	end
+
 	sandboxGlobals = setmetatable({
 		game = dm.game,
 		workspace = dm.workspace,
@@ -681,64 +954,69 @@ local function createSandboxEnv(tree, world, owner)
 		print = sandboxPrint,
 		warn = sandboxWarn,
 		Instance = {
-			new = InstanceModule.new,
+			new = InstanceModule.create,
 			fromExisting = InstanceModule.fromExisting,
 		},
-		Vector3 = DataTypes.Vector3,
-		Vector2 = DataTypes.Vector2,
-		CFrame = DataTypes.CFrame,
-		Color3 = DataTypes.Color3,
-		UDim = DataTypes.UDim,
-		UDim2 = DataTypes.UDim2,
-		NumberRange = DataTypes.NumberRange,
-		Rect = DataTypes.Rect,
-		TweenInfo = DataTypes.TweenInfo,
-		Enum = DataTypes.Enum,
-		BrickColor = DataTypes.BrickColor,
-		NumberSequence = DataTypes.NumberSequence,
-		NumberSequenceKeypoint = DataTypes.NumberSequenceKeypoint,
-		ColorSequence = DataTypes.ColorSequence,
-		ColorSequenceKeypoint = DataTypes.ColorSequenceKeypoint,
-		Ray = DataTypes.Ray,
-		RaycastParams = DataTypes.RaycastParams,
-		OverlapParams = DataTypes.OverlapParams,
-		Region3 = DataTypes.Region3,
-		Random = DataTypes.Random,
-		DateTime = DataTypes.DateTime,
-		Path2DControlPoint = DataTypes.Path2DControlPoint,
-		Font = DataTypes.Font,
-		PhysicalProperties = DataTypes.PhysicalProperties,
-		Faces = DataTypes.Faces,
-		Axes = DataTypes.Axes,
-		PathWaypoint = DataTypes.PathWaypoint,
-		FloatCurveKey = DataTypes.FloatCurveKey,
-		RotationCurveKey = DataTypes.RotationCurveKey,
-		GetTextBoundsParams = DataTypes.GetTextBoundsParams,
-		DataStoreOptions = DataTypes.DataStoreOptions,
-		DataStoreSetOptions = DataTypes.DataStoreSetOptions,
-		DataStoreIncrementOptions = DataTypes.DataStoreIncrementOptions,
-		TeleportOptions = DataTypes.TeleportOptions,
-		CatalogSearchParams = DataTypes.CatalogSearchParams,
-		SecurityCapabilities = DataTypes.SecurityCapabilities,
 		typeof = rbxTypeof,
-		tick = function()
-			return scheduler.now()
-		end,
+		type = rbxType,
+		tick = createTickingClock(1700000000),
 		time = function()
 			return scheduler.now()
 		end,
-		wait = scheduler.wait,
-		delay = scheduler.delay,
-		spawn = scheduler.spawn,
+		-- The old globals differ from `task`: `spawn` never runs its function right away, and the
+		-- functions get the time they waited and the time of the game.
+		wait = function(duration)
+			return scheduler.wait(duration), scheduler.now()
+		end,
+		delay = function(duration, fn)
+			legacyDelay(tonumber(duration) or 0, fn)
+		end,
+		spawn = function(fn)
+			legacyDelay(0, fn)
+		end,
 		require = function(t)
 			return requireTarget(t, nil)
 		end,
+		utf8 = virtualUtf8,
+		elapsedTime = createTickingClock(0),
+		version = function()
+			return host.robloxVersion
+		end,
+		printidentity = function(prefix)
+			sandboxPrint((prefix or "Current identity is") .. " 2")
+		end,
+		stats = function()
+			return dm.game:GetService("Stats")
+		end,
+		settings = getGlobalSettings,
+		UserSettings = getUserSettings,
+		ypcall = pcall,
+		Game = dm.game,
+		Workspace = dm.workspace,
 		_G = {},
 		shared = {},
 	}, { __index = rootGlobals })
+	for name in DataTypes.globals do
+		sandboxGlobals[name] = DataTypes[name]
+	end
 
 	function env:require(target, callerPath, callerScript)
 		return requireTarget(target, callerPath, callerScript)
+	end
+
+	function env:_mockModule(target, factory)
+		mockedModules[target] = if factory then { factory = factory } else nil
+	end
+
+	function env:_resetModules()
+		table.clear(moduleCache)
+		for target, mocked in mockedModules do
+			mockedModules[target] = { factory = mocked.factory }
+		end
+	end
+
+	function env:_requireActual(target)
+		return requireTarget(target, nil, nil, true)
 	end
 
 	function env:RunScript(target)
@@ -861,13 +1139,13 @@ local function createSandboxEnv(tree, world, owner)
 				local expanded = expandStringRequire(target, callerPath)
 				local resolvedFile = host.resolveFile(expanded)
 				if not resolvedFile then
-					error("Cannot resolve module '" .. tostring(target) .. "' (checked " .. expanded .. ")", 2)
+					error("Cannot resolve module '" .. tostring(target) .. "' (checked " .. expanded .. ")", 0)
 				end
 				if clientModuleCache[resolvedFile] ~= nil then
 					return clientModuleCache[resolvedFile].value
 				end
 				if clientLoadingSet[resolvedFile] then
-					error("Circular require detected for " .. resolvedFile, 2)
+					error("Circular require detected for " .. resolvedFile, 0)
 				end
 				clientLoadingSet[resolvedFile] = true
 				local src = host.readFile(resolvedFile)
@@ -876,10 +1154,10 @@ local function createSandboxEnv(tree, world, owner)
 						return clientRequire(t, resolvedFile, nil)
 					end,
 				}, { __index = clientGlobals })
-				local ok, result = pcall(function()
+				local ok, result = xpcall(function()
 					local chunk = host.compileModule(resolvedFile, src, modEnv, trackCoverage)
 					return chunk()
-				end)
+				end, withUserLine)
 				clientLoadingSet[resolvedFile] = nil
 				if not ok then
 					error(tostring(result), 0)
@@ -897,7 +1175,7 @@ local function createSandboxEnv(tree, world, owner)
 				return clientModuleCache[target].value
 			end
 			if clientLoadingSet[target] then
-				error("Circular require detected for " .. target:GetFullName(), 2)
+				error("Circular require detected for " .. target:GetFullName(), 0)
 			end
 
 			clientLoadingSet[target] = true
@@ -911,10 +1189,10 @@ local function createSandboxEnv(tree, world, owner)
 				end,
 			}, { __index = clientGlobals })
 
-			local ok, result = pcall(function()
+			local ok, result = xpcall(function()
 				local chunk = host.compileModule(chunkPath, source, modEnv, trackCoverage)
 				return chunk()
-			end)
+			end, withUserLine)
 			clientLoadingSet[target] = nil
 			if not ok then
 				error(result, 0)
@@ -1040,7 +1318,7 @@ local function findInstanceBySourcePath(root, targetPath)
 end
 
 local lastExpectation = nil
-local chaos = ChaosFactory(host, CloudFactory(host, Limits), Limits, {
+local chaos = ChaosFactory(host, Cloud, Limits, {
 	createWorld = createWorld,
 	createScheduler = createScheduler,
 	createServerEnv = function(world, owner)
@@ -1064,22 +1342,104 @@ local function specSandbox()
 	return current and current.env or activeDefaultEnv
 end
 
+local MAX_YIELD_SECONDS = 600
+
+-- Runs spec code that may yield, as it may in Roblox. While it waits, the virtual clock moves on.
+local function runYielding(fn, ...)
+	local args = table.pack(...)
+	local outcome = nil
+	local thread = coroutine.create(function()
+		outcome = table.pack(xpcall(fn, withUserLine, table.unpack(args, 1, args.n)))
+	end)
+	local resumed, problem = coroutine.resume(thread)
+	if not resumed then
+		-- Only when the memory is full: then even the `table.pack` above fails.
+		error(problem, 0)
+	end
+	local function isDone()
+		return outcome ~= nil or coroutine.status(thread) == "dead"
+	end
+	while not isDone() do
+		-- The spec can replace the default sandbox while it runs, so look it up every time.
+		local env = activeDefaultEnv
+		local finished = env._scheduler.runUntil(function()
+			return isDone() or activeDefaultEnv ~= env
+		end, MAX_YIELD_SECONDS)
+		if not finished then
+			coroutine.close(thread)
+			error(
+				string.format(
+					"Still waiting after everything else finished (gave up at %.1f virtual seconds). A signal, WaitForChild or coroutine.yield() was never resumed.",
+					env._scheduler.now()
+				),
+				0
+			)
+		end
+	end
+	if outcome == nil then
+		error("The test thread was cancelled before it finished.", 0)
+	elseif not outcome[1] then
+		error(outcome[2], 0)
+	end
+	return table.unpack(outcome, 2, outcome.n)
+end
+
 local controller = {}
 
 function controller.runSpec(specPath, specSource, filter, bail, updateSnapshots, isCi, shuffleSeed)
+	local specEnv = nil
+	local function clock()
+		return activeDefaultEnv._scheduler
+	end
+	local jest = JestFactory({
+		typeof = rbxTypeof,
+		advance = function(seconds)
+			raiseBackgroundError(clock().advance, seconds)
+		end,
+		pendingWakes = function()
+			return clock().pendingWakes()
+		end,
+		clearTimers = function()
+			clock().clearTimers()
+		end,
+		mockModule = function(target, factory)
+			activeDefaultEnv:_mockModule(target, factory)
+		end,
+		resetModules = function()
+			activeDefaultEnv:_resetModules()
+		end,
+		requireActual = function(target)
+			return activeDefaultEnv:_requireActual(target)
+		end,
+	})
 	local testRunner = TestApiFactory(host, {
+		jest = jest,
+		typeof = rbxTypeof,
+		resume = function(thread)
+			clock().spawn(thread)
+		end,
 		specPath = specPath,
+		specGlobals = function(key)
+			return specEnv[key]
+		end,
 		updateSnapshots = updateSnapshots == true,
 		isCi = isCi == true,
 		chaos = chaos,
 		onExpectationFailed = function(message)
 			lastExpectation = message
 		end,
+		runYielding = runYielding,
+		withUserLine = withUserLine,
+		countBackgroundErrors = function()
+			return #backgroundErrors
+		end,
+		takeBackgroundError = takeBackgroundError,
 	})
 	local api = testRunner.api
+	jestGlobals = testRunner.jestGlobals
 	local specScript = findInstanceBySourcePath(activeDefaultEnv.game, specPath)
 
-	local specEnv = setmetatable({
+	specEnv = setmetatable({
 		script = specScript,
 		describe = api.describe,
 		test = api.test,
@@ -1093,21 +1453,34 @@ function controller.runSpec(specPath, specSource, filter, bail, updateSnapshots,
 		arb = api.arb,
 		sandbox = sandboxApi,
 		typeof = rbxTypeof,
+		type = rbxType,
 		require = function(target)
 			return specSandbox():require(target, specPath, specScript)
 		end,
 	}, {
 		__index = function(_, key)
+			local fromTestez = api.testez[key]
+			if fromTestez ~= nil then
+				return fromTestez
+			end
 			return specSandbox()._globals[key]
 		end,
 	})
 
 	local function guardedSpecLoad()
-		local fn = host.compileModule(specPath, specSource, specEnv, false)
-		local exported = fn()
-		if type(exported) == "function" then
-			exported()
-		end
+		runYielding(function()
+			local fn = host.compileModule(specPath, specSource, specEnv, false)
+			local exported = fn()
+			if type(exported) == "function" then
+				-- The function can come from another spec that this one requires.
+				testRunner.shareGlobals(exported)
+				exported()
+			end
+			local message = takeBackgroundError()
+			if message then
+				error(message, 0)
+			end
+		end)
 	end
 	local ok, err
 	if host.runGuarded then
@@ -1163,6 +1536,7 @@ function controller.runBench(benchPath, benchSource, filter, targetTimeMs, fixed
 		bench = registerBench,
 		sandbox = sandboxApi,
 		typeof = rbxTypeof,
+		type = rbxType,
 		require = function(target)
 			return activeDefaultEnv:require(target, benchPath, benchScript)
 		end,
@@ -1229,7 +1603,7 @@ function controller.runBench(benchPath, benchSource, filter, targetTimeMs, fixed
 
 		local function runWarmup()
 			for _ = 1, entry.warmup do
-				entry.fn()
+				raiseBackgroundError(entry.fn)
 			end
 		end
 		local runOk, runErr
@@ -1270,6 +1644,10 @@ function controller.runBench(benchPath, benchSource, filter, targetTimeMs, fixed
 				local t0 = host.nowNanos()
 				local stepOk, stepErr = pcall(entry.fn)
 				local t1 = host.nowNanos()
+				local background = if stepOk then takeBackgroundError() else nil
+				if background then
+					stepOk, stepErr = false, background
+				end
 				if not stepOk then
 					benchErr = tostring(stepErr)
 					break

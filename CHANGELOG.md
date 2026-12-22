@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- Jest-Lua specs run as they are: `require` of `JestGlobals`, `jest.fn`, `jest.spyOn`, `jest.mock`, fake timers, `done` callbacks and promises. `*.test.luau` files that use `JestGlobals` are found too.
+- TestEZ specs need no changes any more: all chains, `expect.extend`, the context argument, `FOCUS`, `SKIP`, `FIXME` and specs that return a function.
+- New matchers: `toStrictEqual`, `toMatchObject`, `toHaveProperty`, `toContainEqual`, `toBeInstanceOf`, `toBeNaN`, the `toHaveReturned` family and more, plus rules such as `expect.any("number")` inside compared values. Also `test.each`, `test.todo` and `test.failing`.
+- Tests can yield. `task.wait()`, `WaitForChild` and `signal:Wait()` move the virtual clock on.
+- Classes, properties, defaults and enums come from Roblox's API data. Unknown members, wrong value types and unknown enum items are errors with the text Roblox gives. `strict_instances = false` in `rbxtest.toml` turns this off.
+- Data types have all their methods and operators, among them `CFrame`, `SharedTable`, `Font` and `DateTime` formatting. With the same seed, `Random` gives the same numbers as in Roblox.
+- Humanoids die, walk and play animations. Tweens pass through the values in between and can pause, repeat and reverse. Teams, bans, reserved servers, product info, `QueryDescendants`, `ListDataStoresAsync` and actor messages work.
+- Chaos tests report a saved table whose named fields Roblox drops because it also has a list part.
+- `mock.fn()` works wherever Roblox wants a function, for example in `event:Connect`.
+
+### Changed
+
+- An error in a `task.spawn` thread or an event handler now fails the test that was running. It used to stop the code that started the thread.
+- DataStore and MemoryStore in normal tests follow the same rules as in chaos tests: limits on names, sizes and types, versions, metadata and expiry.
+- When a player leaves, `PlayerRemoving` fires first, and then the character is removed.
+- `MarketplaceService:GetProductInfo` needs `SetProductInfo` first.
+
+### Fixed
+
+- `types/rbxtest.d.luau` did not load in luau-lsp, so there was no autocomplete for `expect`, `test` and the rest. Copy the new file from this repository, or delete yours and run `rbxtest init` again.
+- `rbxtest init` wrote an example test with a type error, and a VS Code setting in an old format.
+- `RunService.PreAnimation`, `PreSimulation`, `PostSimulation` and `PreRender` existed but never fired. Code that depends on them, such as the Lapis save library, used to hang.
+- `humanoid.Health = 0` did not fire `Died` or `HealthChanged`.
+- `FindFirstChild` and `WaitForChild` did not find a child when the name was given as a number.
+- Setting an instance as its own parent never ended.
+- `JSONDecode` kept `null` as a special value instead of `nil`.
+- Errors that rbxtest raises itself pointed at the first line of the test instead of the line that caused them.
+- A full memory was sometimes reported as a cancelled test.
+
 ## 0.2.0
 
 - `test.chaos`: runs server code on several simulated servers with shared DataStore, MemoryStore and MessagingService while servers crash, players hop and requests fail. Failures are shrunk, shown as a timeline and replayable by seed. Includes the documented request limits and finds `UpdateAsync` callbacks that ignore the old value.

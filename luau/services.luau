@@ -1,4 +1,4 @@
-return function(InstanceModule, Signal, DataTypes, scheduler, host)
+return function(InstanceModule, Signal, DataTypes, scheduler, host, Cloud)
 	local function deepClone(val, seen)
 		if type(val) ~= "table" then
 			return val
@@ -46,6 +46,10 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 					return
 				end
 				instTags[tag] = true
+				-- An instance outside the game has the tag, but the service does not list it yet.
+				if not InstanceModule.isInDataModel(inst) then
+					return
+				end
 				tagSets[tag] = tagSets[tag] or {}
 				tagSets[tag][inst] = true
 				if addedSignals[tag] then
@@ -59,10 +63,11 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 					return
 				end
 				instTags[tag] = nil
+				local wasListed = tagSets[tag] ~= nil and tagSets[tag][inst] ~= nil
 				if tagSets[tag] then
 					tagSets[tag][inst] = nil
 				end
-				if removedSignals[tag] then
+				if wasListed and removedSignals[tag] then
 					removedSignals[tag]:Fire(inst)
 				end
 			end
@@ -71,6 +76,16 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 				return rawget(inst, "_state").tags[tag] == true
 			end
 
+			extras.GetAllTags = function()
+				local all = {}
+				for tag, instances in tagSets do
+					if next(instances) ~= nil then
+						table.insert(all, tag)
+					end
+				end
+				table.sort(all)
+				return all
+			end
 			extras.GetTags = function(_, inst)
 				return inst:GetTags()
 			end
@@ -256,6 +271,24 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 				return nil
 			end
 
+			-- A new character gets fresh copies of the tools it starts with.
+			local function fillBackpack(player)
+				local backpack = player:FindFirstChildOfClass("Backpack")
+				if backpack == nil then
+					return
+				end
+				backpack:ClearAllChildren()
+				local sources = { gameInst:FindFirstChildOfClass("StarterPack"), player:FindFirstChildOfClass("StarterGear") }
+				for _, source in sources do
+					for _, item in source:GetChildren() do
+						local copy = item:Clone()
+						if copy then
+							copy.Parent = backpack
+						end
+					end
+				end
+			end
+
 			extras.Add = function(_, name, userId, opts)
 				opts = opts or {}
 				if userId == nil then
@@ -269,7 +302,9 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 				st.props.UserId = userId
 				st.props.AccountAge = opts.AccountAge or 365
 				st.props.MembershipType = opts.MembershipType or DataTypes.Enum.MembershipType.None
-				st.props.Team = opts.Team
+				if opts.Team then
+					player.Team = opts.Team
+				end
 				st.props.Character = opts.Character
 				st.props.Kicked = false
 				st.props.KickReason = nil
@@ -289,7 +324,7 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 				st.extras.Kick = function(self, reason)
 					rawget(self, "_state").props.Kicked = true
 					rawget(self, "_state").props.KickReason = reason or ""
-					playersService:Remove(self)
+					extras.Remove(nil, self, "CreatorKick")
 				end
 				st.extras.IsInGroup = function(_, groupId)
 					return (groupRanks[groupId] or 0) > 0
@@ -334,7 +369,6 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 						j.Name = name
 						j.Part0 = p0
 						j.Part1 = p1
-						j.Enabled = true
 					end
 					attachJoint("Root", lowerTorso, hrp, lowerTorso)
 					attachJoint("Waist", upperTorso, lowerTorso, upperTorso)
@@ -345,12 +379,13 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 					attachJoint("RightHip", rightLeg, lowerTorso, rightLeg)
 
 					local hum = InstanceModule.new("Humanoid", char)
-					hum.Health = 100
-					hum.MaxHealth = 100
+					hum.RigType = DataTypes.Enum.HumanoidRigType.R15
 					char.PrimaryPart = hrp
 					char.Parent = workspaceInst
 					self.Character = char
+					fillBackpack(self)
 					charAdded:Fire(char)
+					charAppearanceLoaded:Fire(char)
 					return char
 				end
 				st.extras.LoadCharacter = function(self)
@@ -378,15 +413,73 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 				return player
 			end
 
-			extras.Remove = function(_, player)
-				for i = 1, #playerList do
-					if playerList[i] == player then
-						table.remove(playerList, i)
-						playerRemoving:Fire(player)
-						player.Parent = nil
-						break
+			local leaving = {}
+			extras.Remove = function(_, player, exitReason)
+				local index = table.find(playerList, player)
+				if index == nil or leaving[player] then
+					return
+				end
+				leaving[player] = true
+				playerRemoving:Fire(player, DataTypes.Enum.PlayerExitReason[exitReason or "Unknown"])
+				table.remove(playerList, table.find(playerList, player))
+				leaving[player] = nil
+				local character = player.Character
+				if DataTypes.typeof(character) == "Instance" then
+					player.CharacterRemoving:Fire(character)
+					character:Destroy()
+				end
+				player.Parent = nil
+			end
+
+			local banHistory = {}
+			extras.BanAsync = function(_, config)
+				if type(config.UserIds) ~= "table" or type(config.Duration) ~= "number" then
+					error("Players:BanAsync() needs UserIds and Duration", 0)
+				elseif config.Duration ~= -1 and config.Duration <= 0 then
+					error("Players:BanAsync() needs a Duration above 0, or -1 for ever", 0)
+				end
+				for _, userId in config.UserIds do
+					banHistory[userId] = banHistory[userId] or {}
+					table.insert(banHistory[userId], 1, {
+						Ban = true,
+						Duration = config.Duration,
+						DisplayReason = config.DisplayReason or "",
+						PrivateReason = config.PrivateReason or "",
+						StartTime = DataTypes.DateTime.now():ToIsoDate(),
+						PlaceId = if config.ApplyToUniverse == false then gameInst.PlaceId else -1,
+					})
+					local player = extras.GetPlayerByUserId(nil, userId)
+					if player then
+						player:Kick(config.DisplayReason)
 					end
 				end
+			end
+			extras.UnbanAsync = function(_, config)
+				for _, userId in config.UserIds do
+					banHistory[userId] = banHistory[userId] or {}
+					table.insert(banHistory[userId], 1, {
+						Ban = false,
+						Duration = 0,
+						DisplayReason = "",
+						PrivateReason = "",
+						StartTime = DataTypes.DateTime.now():ToIsoDate(),
+						PlaceId = -1,
+					})
+				end
+			end
+			extras.GetBanHistoryAsync = function(_, userId)
+				return {
+					IsFinished = true,
+					GetCurrentPage = function()
+						return deepClone(banHistory[userId] or {})
+					end,
+					AdvanceToNextPageAsync = function()
+						error("No pages to advance to", 0)
+					end,
+				}
+			end
+			extras.GetUserThumbnailAsync = function(_, userId)
+				return string.format("rbxthumb://type=AvatarHeadShot&id=%s&w=150&h=150", tostring(userId)), true
 			end
 
 			extras.SetLocalPlayer = function(_, player)
@@ -443,152 +536,80 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 		end
 
 		local dataStoreService = registerService("DataStoreService")
+		local memoryStoreService = registerService("MemoryStoreService")
 		do
-			local stores = {}
+			-- Both services use the same cloud as chaos tests, but here it answers at once.
 			local simulatedErrors = {}
 			local simulatedLatency = 0
 			local requestBudget = 100
 			local callCounts = {}
 			local totalCalls = 0
-			local extras = rawget(dataStoreService, "_state").extras
+			local memoryOutage = nil
+			local memoryLatency = 0
 
 			local function storeId(name, scope)
 				return (scope or "global") .. "::" .. name
 			end
 
-			local function checkFailure(id)
+			local function waitFor(seconds)
+				if seconds > 0 and coroutine.running() ~= nil then
+					scheduler.wait(seconds)
+				end
+			end
+
+			local function beforeMemoryRequest()
+				waitFor(memoryLatency)
+				local outage = memoryOutage
+				if outage then
+					outage.remaining -= 1
+					if outage.remaining <= 0 then
+						memoryOutage = nil
+					end
+					error(outage.message, 0)
+				end
+			end
+
+			local function beforeStoreRequest(store)
+				local id = storeId(store.name, store.scope)
 				totalCalls += 1
 				callCounts[id] = (callCounts[id] or 0) + 1
-				if simulatedLatency > 0 and coroutine.running() ~= nil then
-					scheduler.wait(simulatedLatency)
-				end
-				local fail = simulatedErrors[id] or simulatedErrors["*"]
-				if fail and fail.remaining > 0 then
-					if fail.remaining ~= math.huge then
-						fail.remaining -= 1
+				waitFor(simulatedLatency)
+				local key = if simulatedErrors[id] then id else "*"
+				local failure = simulatedErrors[key]
+				if failure then
+					failure.remaining -= 1
+					if failure.remaining <= 0 then
+						simulatedErrors[key] = nil
 					end
-					if fail.remaining == 0 then
-						if simulatedErrors[id] == fail then
-							simulatedErrors[id] = nil
-						elseif simulatedErrors["*"] == fail then
-							simulatedErrors["*"] = nil
-						end
+					error(failure.message, 0)
+				end
+			end
+
+			local cloud = Cloud.new({
+				scheduler = scheduler,
+				direct = function(_, store)
+					if store then
+						beforeStoreRequest(store)
+					else
+						beforeMemoryRequest()
 					end
-					error(fail.message, 2)
-				end
-			end
+				end,
+			})
+			cloud.connect({
+				name = "server",
+				owner = {},
+				scheduler = scheduler,
+				queues = {},
+				seen = {},
+				keyArrival = {},
+			}, { DataStore = dataStoreService, MemoryStore = memoryStoreService })
 
-			local function getOrCreateStore(name, scope, ordered)
-				local id = storeId(name, scope)
-				if stores[id] then
-					return stores[id]
-				end
-
-				local data = {}
-				local versions = {}
-				local store = {}
-
-				function store:GetAsync(key)
-					checkFailure(id)
-					local k = tostring(key)
-					local val = deepClone(data[k])
-					return val, { Version = tostring(versions[k] or 0), CreatedTime = 0, UpdatedTime = scheduler.now() * 1000 }
-				end
-
-				function store:SetAsync(key, value)
-					checkFailure(id)
-					local k = tostring(key)
-					data[k] = deepClone(value)
-					versions[k] = (versions[k] or 0) + 1
-					return tostring(versions[k])
-				end
-
-				function store:UpdateAsync(key, transformFn)
-					checkFailure(id)
-					local k = tostring(key)
-					local current = deepClone(data[k])
-					local keyInfo = { Version = tostring(versions[k] or 0) }
-					local newValue = transformFn(current, keyInfo)
-					if newValue == nil then
-						return current, keyInfo
-					end
-					data[k] = deepClone(newValue)
-					versions[k] = (versions[k] or 0) + 1
-					return deepClone(newValue), { Version = tostring(versions[k]) }
-				end
-
-				function store:RemoveAsync(key)
-					checkFailure(id)
-					local k = tostring(key)
-					local prev = deepClone(data[k])
-					data[k] = nil
-					return prev
-				end
-
-				function store:IncrementAsync(key, delta)
-					checkFailure(id)
-					local k = tostring(key)
-					local nextVal = (tonumber(data[k]) or 0) + (delta or 1)
-					data[k] = nextVal
-					versions[k] = (versions[k] or 0) + 1
-					return nextVal
-				end
-
-				if ordered then
-					function store:GetSortedAsync(ascending, pageSize, minValue, maxValue)
-						checkFailure(id)
-						local items = {}
-						for k, v in pairs(data) do
-							if type(v) == "number" then
-								local okMin = minValue == nil or v >= minValue
-								local okMax = maxValue == nil or v <= maxValue
-								if okMin and okMax then
-									table.insert(items, { key = k, value = v })
-								end
-							end
-						end
-						table.sort(items, function(a, b)
-							if ascending then
-								return a.value < b.value
-							end
-							return a.value > b.value
-						end)
-						local limit = pageSize or 50
-						local page = {}
-						for i = 1, math.min(limit, #items) do
-							table.insert(page, items[i])
-						end
-						return {
-							IsFinished = true,
-							GetCurrentPage = function()
-								return table.clone(page)
-							end,
-							AdvanceToNextPageAsync = function() end,
-						}
-					end
-				end
-
-				store._rawData = data
-				stores[id] = store
-				return store
-			end
-
-			extras.GetDataStore = function(_, name, scope)
-				return getOrCreateStore(name, scope, false)
-			end
-			extras.GetOrderedDataStore = function(_, name, scope)
-				return getOrCreateStore(name, scope, true)
-			end
-			extras.GetGlobalDataStore = function()
-				return getOrCreateStore("__Global__", "global", false)
-			end
+			local extras = rawget(dataStoreService, "_state").extras
 			extras.Peek = function(_, name, key, scope)
-				local store = getOrCreateStore(name, scope, false)
-				return deepClone(store._rawData[tostring(key)])
+				return cloud.saved(name, key, scope)
 			end
 			extras.Seed = function(_, name, key, value, scope)
-				local store = getOrCreateStore(name, scope, false)
-				store._rawData[tostring(key)] = deepClone(value)
+				cloud.seed(name, key, value, scope)
 			end
 			extras.SimulateError = function(_, name, message, count, scope)
 				local id = if name == "*" then "*" else storeId(name, scope)
@@ -630,174 +651,29 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 				return requestBudget
 			end
 			extras.Clear = function()
-				table.clear(stores)
-				table.clear(simulatedErrors)
+				cloud.clearStores()
+				extras.ClearFaults()
 				table.clear(callCounts)
-				simulatedLatency = 0
-				requestBudget = 100
 				totalCalls = 0
 			end
-		end
 
-		local memoryStoreService = registerService("MemoryStoreService")
-		do
-			local sortedMaps = {}
-			local queues = {}
-			local memOutage = nil
-			local memLatency = 0
-			local extras = rawget(memoryStoreService, "_state").extras
-
-			local function checkMemFault()
-				if memLatency > 0 and coroutine.running() ~= nil then
-					scheduler.wait(memLatency)
-				end
-				if memOutage and memOutage.remaining > 0 then
-					local msg = memOutage.message
-					if memOutage.remaining ~= math.huge then
-						memOutage.remaining -= 1
-					end
-					if memOutage.remaining == 0 then
-						memOutage = nil
-					end
-					error(msg or "MemoryStoreService: InternalError", 2)
-				end
-			end
-
-			extras.SimulateOutage = function(_, count, message)
-				memOutage = {
+			local memoryExtras = rawget(memoryStoreService, "_state").extras
+			memoryExtras.SimulateOutage = function(_, count, message)
+				memoryOutage = {
 					remaining = count or math.huge,
 					message = message or "MemoryStoreService: InternalError (simulated outage)",
 				}
 			end
-			extras.SimulateLatency = function(_, seconds)
-				memLatency = math.max(0, tonumber(seconds) or 0)
+			memoryExtras.SimulateLatency = function(_, seconds)
+				memoryLatency = math.max(0, tonumber(seconds) or 0)
 			end
-			extras.ClearFaults = function()
-				memOutage = nil
-				memLatency = 0
+			memoryExtras.ClearFaults = function()
+				memoryOutage = nil
+				memoryLatency = 0
 			end
-			extras.Clear = function()
-				table.clear(sortedMaps)
-				table.clear(queues)
-				memOutage = nil
-				memLatency = 0
-			end
-
-			extras.GetSortedMap = function(_, name)
-				if sortedMaps[name] then
-					return sortedMaps[name]
-				end
-				local entries = {}
-				local map = {}
-
-				local function prune()
-					local now = scheduler.now()
-					for k, e in pairs(entries) do
-						if e.expiresAt <= now then
-							entries[k] = nil
-						end
-					end
-				end
-
-				function map:SetAsync(key, value, expiration, sortKey)
-					checkMemFault()
-					prune()
-					entries[tostring(key)] = {
-						value = deepClone(value),
-						sortKey = sortKey,
-						expiresAt = scheduler.now() + (expiration or 60),
-					}
-					return true
-				end
-
-				function map:GetAsync(key)
-					checkMemFault()
-					prune()
-					local e = entries[tostring(key)]
-					if not e then
-						return nil, nil
-					end
-					return deepClone(e.value), e.sortKey
-				end
-
-				function map:UpdateAsync(key, transformFn, expiration)
-					checkMemFault()
-					prune()
-					local k = tostring(key)
-					local cur = entries[k]
-					local newVal, newSort = transformFn(cur and deepClone(cur.value) or nil, cur and cur.sortKey or nil)
-					if newVal == nil then
-						return nil
-					end
-					entries[k] = {
-						value = deepClone(newVal),
-						sortKey = newSort,
-						expiresAt = scheduler.now() + (expiration or 60),
-					}
-					return deepClone(newVal), newSort
-				end
-
-				function map:RemoveAsync(key)
-					checkMemFault()
-					entries[tostring(key)] = nil
-				end
-
-				function map:GetRangeAsync(direction, count)
-					checkMemFault()
-					prune()
-					local list = {}
-					for k, e in pairs(entries) do
-						table.insert(list, { key = k, value = deepClone(e.value), sortKey = e.sortKey })
-					end
-					table.sort(list, function(a, b)
-						return a.key < b.key
-					end)
-					local out = {}
-					for i = 1, math.min(count or 100, #list) do
-						table.insert(out, list[i])
-					end
-					return out
-				end
-
-				sortedMaps[name] = map
-				return map
-			end
-
-			extras.GetQueue = function(_, name)
-				if queues[name] then
-					return queues[name]
-				end
-				local items = {}
-				local q = {}
-				function q:AddAsync(value, expiration, priority)
-					checkMemFault()
-					table.insert(items, {
-						value = deepClone(value),
-						expiresAt = scheduler.now() + (expiration or 60),
-						priority = priority or 0,
-					})
-				end
-				function q:ReadAsync(count)
-					checkMemFault()
-					local now = scheduler.now()
-					local out = {}
-					local kept = {}
-					for i = 1, #items do
-						local item = items[i]
-						if item.expiresAt > now then
-							if #out < (count or 1) then
-								table.insert(out, item.value)
-							else
-								table.insert(kept, item)
-							end
-						end
-					end
-					items = kept
-					return out, "read-id"
-				end
-				function q:RemoveAsync() end
-				queues[name] = q
-				return q
+			memoryExtras.Clear = function()
+				cloud.clearMemory()
+				memoryExtras.ClearFaults()
 			end
 		end
 
@@ -826,6 +702,19 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 			extras.UnbindFromRenderStep = function(_, name)
 				renderBindings[name] = nil
 			end
+			extras._HasFrameListeners = function(_, serverOnly)
+				if
+					heartbeat:HasListeners()
+					or postSimulation:HasListeners()
+					or preSimulation:HasListeners()
+					or stepped:HasListeners()
+					or preAnimation:HasListeners()
+				then
+					return true
+				end
+				return not serverOnly
+					and (renderStepped:HasListeners() or preRender:HasListeners() or next(renderBindings) ~= nil)
+			end
 			extras._RunRenderBindings = function(_, dt)
 				local list = {}
 				for _, entry in pairs(renderBindings) do
@@ -843,6 +732,12 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 			end
 			extras.IsClient = function()
 				return runContext == "client"
+			end
+			extras.IsRunMode = function()
+				return false
+			end
+			extras.IsEdit = function()
+				return false
 			end
 			extras.IsStudio = function()
 				return true
@@ -885,10 +780,17 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 			end
 
 			extras.JSONEncode = function(_, val)
-				return host.jsonEncode(val)
+				local json, problem = host.jsonEncode(val)
+				return if problem then error(problem, 0) else json
 			end
 			extras.JSONDecode = function(_, str)
-				return host.jsonDecode(str)
+				local value, problem = host.jsonDecode(str)
+				return if problem then error(problem, 0) else value
+			end
+			extras.UrlEncode = function(_, text)
+				return (string.gsub(text, "%W", function(char)
+					return string.format("%%%02X", string.byte(char))
+				end))
 			end
 			extras.GenerateGUID = function(_, wrapBraces)
 				return host.generateGuid(wrapBraces)
@@ -1003,9 +905,42 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 			extras.PromptProductPurchase = function(_, player, productId)
 				promptProductFinished:Fire(player.UserId, productId, false)
 			end
+			extras.PromptPurchase = function(_, player, assetId)
+				marketplaceService.PromptPurchaseFinished:Fire(player, assetId, false)
+			end
+			extras.PromptPremiumPurchase = function()
+				marketplaceService.PromptPremiumPurchaseFinished:Fire()
+			end
+			local ownedAssets = {}
+			extras.GrantAsset = function(_, player, assetId)
+				ownedAssets[player.UserId .. "/" .. assetId] = true
+			end
+			extras.PlayerOwnsAsset = function(_, player, assetId)
+				return ownedAssets[player.UserId .. "/" .. assetId] == true
+			end
+			extras.PlayerOwnsAssetAsync = extras.PlayerOwnsAsset
+			local products = {}
+			extras.SetProductInfo = function(_, id, info)
+				products[id] = info
+			end
+			extras.GetProductInfo = function(_, id)
+				local info = products[id]
+				if info == nil then
+					error(
+						string.format(
+							"rbxtest does not know product %s. Describe it first: MarketplaceService:SetProductInfo(%s, { Name = ..., PriceInRobux = ... })",
+							tostring(id),
+							tostring(id)
+						),
+						0
+					)
+				end
+				return deepClone(info)
+			end
+			extras.GetProductInfoAsync = extras.GetProductInfo
 			extras.SimulateReceipt = function(self, receiptInfo)
-				local handler = rawget(self, "_state").props.ProcessReceipt
-				assert(type(handler) == "function", "MarketplaceService.ProcessReceipt is not set")
+				local handler = scheduler.toFunction(rawget(self, "_state").props.ProcessReceipt)
+				assert(handler, "MarketplaceService.ProcessReceipt is not set")
 				return handler(receiptInfo)
 			end
 		end
@@ -1021,7 +956,7 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 			end
 			extras.PublishAsync = function(_, topic, data)
 				if topics[topic] then
-					topics[topic]:Fire({ Data = deepClone(data), Sent = scheduler.now() })
+					topics[topic]:Fire({ Data = deepClone(data), Sent = 1700000000 + scheduler.now() })
 				end
 			end
 		end
@@ -1039,37 +974,6 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 		end
 
 		local tweenService = registerService("TweenService")
-		do
-			local extras = rawget(tweenService, "_state").extras
-			extras.Create = function(_, instance, tweenInfo, goalTable)
-				local completed = Signal.new()
-				local timer = nil
-				local tween = {
-					Completed = completed,
-					PlaybackState = DataTypes.Enum.PlaybackState.Begin,
-				}
-				function tween:Play()
-					self.PlaybackState = DataTypes.Enum.PlaybackState.Playing
-					local duration = (tweenInfo and tweenInfo.Time) or 0
-					timer = scheduler.delay(duration, function()
-						for k, v in pairs(goalTable) do
-							instance[k] = v
-						end
-						self.PlaybackState = DataTypes.Enum.PlaybackState.Completed
-						completed:Fire(DataTypes.Enum.PlaybackState.Completed)
-					end)
-				end
-				function tween:Cancel()
-					if timer then
-						scheduler.cancel(timer)
-						timer = nil
-					end
-					self.PlaybackState = DataTypes.Enum.PlaybackState.Cancelled
-					completed:Fire(DataTypes.Enum.PlaybackState.Cancelled)
-				end
-				return tween
-			end
-		end
 
 		local badgeService = registerService("BadgeService")
 		do
@@ -1080,8 +984,21 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 				awarded[userId][badgeId] = true
 				return true
 			end
+			extras.AwardBadgeAsync = extras.AwardBadge
 			extras.UserHasBadgeAsync = function(_, userId, badgeId)
 				return awarded[userId] ~= nil and awarded[userId][badgeId] == true
+			end
+			extras.CheckUserBadgesAsync = function(_, userId, badgeIds)
+				local owned = {}
+				for i = 1, #badgeIds do
+					if extras.UserHasBadgeAsync(nil, userId, badgeIds[i]) then
+						table.insert(owned, badgeIds[i])
+					end
+				end
+				return owned
+			end
+			extras.GetBadgeInfoAsync = function(_, badgeId)
+				return { Name = "Badge " .. tostring(badgeId), Description = "", IconImageId = 0, IsEnabled = true }
 			end
 		end
 
@@ -1265,6 +1182,27 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 			extras.Teleport = function(_, placeId, player, teleportData)
 				table.insert(teleports, { PlaceId = placeId, Players = { player }, Data = teleportData })
 			end
+			extras.TeleportToPlaceInstance = function(_, placeId, jobId, player, _spawnName, teleportData)
+				table.insert(teleports, { PlaceId = placeId, JobId = jobId, Players = { player }, Data = teleportData })
+			end
+			extras.TeleportPartyAsync = function(_, placeId, players, teleportData)
+				table.insert(teleports, { PlaceId = placeId, Players = table.clone(players), Data = teleportData })
+				return "party-" .. #teleports
+			end
+			extras.TeleportToPrivateServer = function(_, placeId, accessCode, players, _spawnName, teleportData)
+				table.insert(teleports, {
+					PlaceId = placeId,
+					ReservedServerAccessCode = accessCode,
+					Players = table.clone(players),
+					Data = teleportData,
+				})
+			end
+			local reserved = 0
+			extras.ReserveServer = function()
+				reserved += 1
+				return "access-code-" .. reserved, "private-server-" .. reserved
+			end
+			extras.ReserveServerAsync = extras.ReserveServer
 			extras.GetTeleports = function()
 				return table.clone(teleports)
 			end
@@ -1299,6 +1237,9 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 			local st = rawget(localizationService, "_state")
 			st.props.RobloxLocaleId = "en-us"
 			st.props.SystemLocaleId = "en-us"
+			st.extras.GetCountryRegionForPlayerAsync = function()
+				return "US"
+			end
 			st.extras.GetTranslatorForPlayerAsync = function()
 				return {
 					LocaleId = st.props.RobloxLocaleId,
@@ -1358,6 +1299,18 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 			extras.UnregisterCollisionGroup = function(_, name)
 				if name ~= "Default" then
 					groups[name] = nil
+				end
+			end
+			extras.RenameCollisionGroup = function(_, from, to)
+				if groups[from] and from ~= "Default" then
+					groups[from], groups[to] = nil, true
+					for pair, isCollidable in table.clone(collidable) do
+						local a, b = string.match(pair, "^(.*)::(.*)$")
+						if a == from or b == from then
+							collidable[pair] = nil
+							collidable[(if a == from then to else a) .. "::" .. (if b == from then to else b)] = isCollidable
+						end
+					end
 				end
 			end
 			extras.IsCollisionGroupRegistered = function(_, name)
@@ -1483,6 +1436,9 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 			rawget(groupService, "_state").extras.GetGroupInfoAsync = function(_, groupId)
 				return { Id = groupId, Name = "Group_" .. tostring(groupId), Roles = {} }
 			end
+			rawget(groupService, "_state").extras.GetGroupsAsync = function()
+				return {}
+			end
 		end
 
 		local userService = registerService("UserService")
@@ -1534,12 +1490,21 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 			return true
 		end
 		gameExtras.Workspace = workspaceInst
-		gameExtras.GetService = function(_, serviceName)
+		gameExtras.FindService = function(_, serviceName)
+			if serviceName == nil then
+				error("Argument 1 missing or nil", 0)
+			end
 			local svc = services[serviceName]
-			if not svc then
-				svc = registerService(serviceName)
+			if
+				svc == nil
+				and (type(serviceName) ~= "string" or (host.strictInstances and not InstanceModule.isService(serviceName)))
+			then
+				error("'" .. tostring(serviceName) .. "' is not a valid Service name", 0)
 			end
 			return svc
+		end
+		gameExtras.GetService = function(self, serviceName)
+			return gameExtras.FindService(self, serviceName) or registerService(serviceName)
 		end
 		gameExtras.BindToClose = function(_, fn)
 			table.insert(closeCallbacks, fn)
@@ -1587,13 +1552,12 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 				local children = tree.children or {}
 				for i = 1, #children do
 					local svcNode = children[i]
-					local targetSvc = gameInst:GetService(svcNode.name)
-					if svcNode.properties then
-						local st = rawget(targetSvc, "_state")
-						for k, v in pairs(svcNode.properties) do
-							st.props[k] = DataTypes.deserialize(v)
-						end
-					end
+					local className = if InstanceModule.isService(svcNode.class_name)
+						then svcNode.class_name
+						else svcNode.name
+					local targetSvc = services[className] or registerService(className)
+					InstanceModule.setReferent(svcNode.referent, targetSvc)
+					InstanceModule.applyProperties(targetSvc, svcNode.properties)
 					if svcNode.children then
 						for j = 1, #svcNode.children do
 							InstanceModule.hydrateVirtualNode(svcNode.children[j], targetSvc)
@@ -1606,6 +1570,7 @@ return function(InstanceModule, Signal, DataTypes, scheduler, host)
 		end
 
 		mountTree(virtualTree)
+		InstanceModule.resolveReferences()
 
 		return {
 			game = gameInst,
