@@ -245,6 +245,26 @@ test.prop("clamping keeps balance non-negative", {
 end)
 ```
 
+### Chaos tests for player data
+
+`test.chaos` runs your real save code on several simulated servers that share one DataStore. Servers crash, players hop and requests fail in hundreds of seeded scenarios. This is what a failure looks like:
+
+```text
+Server A overwrote a save it never saw
+  2.0s  Server A  Player1 joins
+  2.1s  Server A  GetAsync Coins/1 -> nil
+  4.0s  Server A  Player1 teleports to Server B
+  4.1s  Server A  SetAsync Coins/1 <- {coins=0}
+  4.9s  Server B  GetAsync Coins/1 -> {coins=0}
+  5.8s  Server B  Player1 does: earn
+  6.9s  Server B  Player1 teleports to Server A
+  7.0s  Server B  SetAsync Coins/1 <- coins 0 -> 10
+  7.2s  Server A  GetAsync Coins/1 -> {coins=0} (4 s cache)
+  9.3s  Server A  SetAsync Coins/1 <- coins 10 -> 0
+```
+
+See [docs/USAGE.md](docs/USAGE.md#chaos-tests-for-player-data) for options and limits.
+
 ### Coverage and HTML reports
 
 Line and function hit counts come from Luau's native VM compiler (`set_coverage_level(1)` and `Function::coverage`), merged across worker VMs. Export standard LCOV with `--lcov`, gate CI with `--min-coverage`, or generate a single self-contained HTML report with `--html` (test explorer, line heatmap, flakiness table, slowest tests, and `default-src 'none'` CSP).

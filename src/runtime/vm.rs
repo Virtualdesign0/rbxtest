@@ -1,12 +1,12 @@
 use crate::coverage::{CoverageReport, FileCoverage};
 use crate::project::{VirtualNode, load_project_tree, relative_posix_path};
 use crate::reporter::{SpecFileResult, TestCaseResult, TestStatus};
-use mlua::chunk::Compiler;
+use mlua::chunk::{ChunkMode, Compiler};
 use mlua::{ErrorContext, Function, Lua, LuaSerdeExt, RegistryKey, Table, Value};
 use owo_colors::OwoColorize;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
@@ -20,6 +20,9 @@ const LUAU_SIGNAL: &str = include_str!("../../luau/signal.luau");
 const LUAU_DATATYPES: &str = include_str!("../../luau/datatypes.luau");
 const LUAU_INSTANCE: &str = include_str!("../../luau/instance.luau");
 const LUAU_SERVICES: &str = include_str!("../../luau/services.luau");
+const LUAU_CLOUD: &str = include_str!("../../luau/cloud.luau");
+const LUAU_LIMITS: &str = include_str!("../../luau/limits.luau");
+const LUAU_CHAOS: &str = include_str!("../../luau/chaos.luau");
 const LUAU_TEST_API: &str = include_str!("../../luau/test_api.luau");
 const LUAU_RUNTIME: &str = include_str!("../../luau/runtime.luau");
 
@@ -364,24 +367,7 @@ fn run_in_isolated_vm(
         limits,
     )?;
 
-    let embedded = lua.create_table()?;
-    embedded.set("signal", load_internal_module(&lua, "signal", LUAU_SIGNAL)?)?;
-    embedded.set(
-        "datatypes",
-        load_internal_module(&lua, "datatypes", LUAU_DATATYPES)?,
-    )?;
-    embedded.set(
-        "instance",
-        load_internal_module(&lua, "instance", LUAU_INSTANCE)?,
-    )?;
-    embedded.set(
-        "services",
-        load_internal_module(&lua, "services", LUAU_SERVICES)?,
-    )?;
-    embedded.set(
-        "test_api",
-        load_internal_module(&lua, "test_api", LUAU_TEST_API)?,
-    )?;
+    let embedded = load_embedded_modules(&lua)?;
 
     let default_tree_val = match default_project {
         Some(node) => lua.to_value(node)?,
@@ -593,24 +579,7 @@ fn run_cmdr_in_vm(
         host.set("onProgress", on_progress)?;
     }
 
-    let embedded = lua.create_table()?;
-    embedded.set("signal", load_internal_module(&lua, "signal", LUAU_SIGNAL)?)?;
-    embedded.set(
-        "datatypes",
-        load_internal_module(&lua, "datatypes", LUAU_DATATYPES)?,
-    )?;
-    embedded.set(
-        "instance",
-        load_internal_module(&lua, "instance", LUAU_INSTANCE)?,
-    )?;
-    embedded.set(
-        "services",
-        load_internal_module(&lua, "services", LUAU_SERVICES)?,
-    )?;
-    embedded.set(
-        "test_api",
-        load_internal_module(&lua, "test_api", LUAU_TEST_API)?,
-    )?;
+    let embedded = load_embedded_modules(&lua)?;
 
     let default_tree_val = match default_project {
         Some(node) => lua.to_value(node)?,
@@ -754,11 +723,33 @@ fn collect_vm_coverage(
     coverage
 }
 
+fn load_embedded_modules(lua: &Lua) -> mlua::Result<Table> {
+    let embedded = lua.create_table()?;
+    for (name, source) in [
+        ("signal", LUAU_SIGNAL),
+        ("datatypes", LUAU_DATATYPES),
+        ("instance", LUAU_INSTANCE),
+        ("services", LUAU_SERVICES),
+        ("cloud", LUAU_CLOUD),
+        ("limits", LUAU_LIMITS),
+        ("chaos", LUAU_CHAOS),
+        ("test_api", LUAU_TEST_API),
+    ] {
+        embedded.set(name, load_internal_module(lua, name, source)?)?;
+    }
+    Ok(embedded)
+}
+
 fn load_internal_module(lua: &Lua, name: &str, source: &str) -> mlua::Result<Function> {
     lua.load(source)
         .set_name(format!("@rbxtest/{name}.luau"))
         .into_function()
         .with_context(|_| format!("Failed to compile embedded {name}.luau"))
+}
+
+struct CachedChunk {
+    source: String,
+    bytecode: Rc<Vec<u8>>,
 }
 
 fn build_host_bridge(
@@ -773,6 +764,8 @@ fn build_host_bridge(
     let host = lua.create_table()?;
 
     let compile_chunks = Rc::clone(&tracked_chunks);
+    // Sandboxes are rebuilt often (one per simulated server), their sources rarely change.
+    let bytecode_cache: RefCell<HashMap<(String, u8), CachedChunk>> = RefCell::new(HashMap::new());
     let compile_module = lua.create_function(
         move |lua, (virtual_path, source, env, track_coverage): (String, String, Table, bool)| {
             let level = if coverage_enabled && track_coverage {
@@ -780,14 +773,35 @@ fn build_host_bridge(
             } else {
                 0
             };
-            let compiler = Compiler::new().set_coverage_level(level);
-            let clean_source = source.strip_prefix('\u{FEFF}').unwrap_or(&source);
-            let func = lua
-                .load(clean_source)
-                .set_name(format!("@{virtual_path}"))
-                .set_compiler(compiler)
-                .set_environment(env)
-                .into_function()?;
+            let chunk_name = format!("@{virtual_path}");
+            let cache_key = (virtual_path.clone(), level);
+            let cached = bytecode_cache
+                .borrow()
+                .get(&cache_key)
+                .filter(|chunk| chunk.source == source)
+                .map(|chunk| Rc::clone(&chunk.bytecode));
+            let func = if let Some(bytecode) = cached {
+                lua.load(bytecode.as_slice())
+                    .set_name(chunk_name)
+                    .set_mode(ChunkMode::Binary)
+                    .set_environment(env)
+                    .into_function()?
+            } else {
+                let compiler = Compiler::new().set_coverage_level(level);
+                let clean_source = source.strip_prefix('\u{FEFF}').unwrap_or(&source);
+                // Loading from source first keeps the usual syntax error messages.
+                let func = lua
+                    .load(clean_source)
+                    .set_name(chunk_name)
+                    .set_compiler(compiler.clone())
+                    .set_environment(env)
+                    .into_function()?;
+                let bytecode = Rc::new(compiler.compile(clean_source)?);
+                bytecode_cache
+                    .borrow_mut()
+                    .insert(cache_key, CachedChunk { source, bytecode });
+                func
+            };
             if coverage_enabled && track_coverage {
                 let key = lua.create_registry_value(func.clone())?;
                 compile_chunks.borrow_mut().push((virtual_path, key));
@@ -1161,24 +1175,7 @@ fn run_bench_in_vm(
         limits,
     )?;
 
-    let embedded = lua.create_table()?;
-    embedded.set("signal", load_internal_module(&lua, "signal", LUAU_SIGNAL)?)?;
-    embedded.set(
-        "datatypes",
-        load_internal_module(&lua, "datatypes", LUAU_DATATYPES)?,
-    )?;
-    embedded.set(
-        "instance",
-        load_internal_module(&lua, "instance", LUAU_INSTANCE)?,
-    )?;
-    embedded.set(
-        "services",
-        load_internal_module(&lua, "services", LUAU_SERVICES)?,
-    )?;
-    embedded.set(
-        "test_api",
-        load_internal_module(&lua, "test_api", LUAU_TEST_API)?,
-    )?;
+    let embedded = load_embedded_modules(&lua)?;
 
     let default_tree_val = match default_project {
         Some(node) => lua.to_value(node)?,

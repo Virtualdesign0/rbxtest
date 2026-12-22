@@ -164,6 +164,68 @@ Available generators under `arb`:
 - `arb.array(elem, minOrMaxLen?, maxLen?)`
 - `arb.record({ field = arb... })`
 
+### Chaos tests for player data
+
+`test.chaos` runs your real server code on several simulated servers that share one DataStore, MemoryStore and MessagingService. Players join, leave and hop while servers crash and requests fail. Each scenario comes from a seed. A failure is shrunk to a few steps, printed as a timeline, and can be replayed.
+
+```luau
+test.chaos("coins survive server hops", {
+	-- Runs on every new server. Leave it out to run every Script in ServerScriptService.
+	start = function()
+		require("ServerScriptService.PlayerData").Start()
+	end,
+	-- What players do. Picked at random.
+	actions = {
+		earn = function(player)
+			local PlayerData = require("ServerScriptService.PlayerData")
+			if PlayerData.GetProfile(player) then
+				PlayerData.AddCoins(player, 10)
+			end
+		end,
+	},
+	-- Runs at the end on a healthy server that every player has joined. Optional.
+	check = function(world)
+		for _, player in world.players do
+			local data = world:WaitUntil(function()
+				return require("ServerScriptService.PlayerData").GetProfile(player)
+			end)
+			expect(data.Coins).toBeGreaterThanOrEqual(0)
+		end
+	end,
+})
+```
+
+Without a `check`, the test still fails when a server overwrites another server's save it never saw. That covers `SetAsync`, `RemoveAsync` and `UpdateAsync` callbacks that ignore the old value. Ordered data stores are left out. Turn it off with `lostUpdates = false`.
+
+For `UpdateAsync`, a suspicious callback is called again with different old values to see whether its answer changes. If a callback replaces only some fields, the test fails only when a number goes back to what that server knew before. Write a `check` for anything finer.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `servers`, `players`, `steps` | `2`, `2`, `20` | Size of one scenario. |
+| `runs` | `200` | How many seeds to try. |
+| `seed` | none | Replay only this scenario. |
+| `faults` | all on | `false`, or a table such as `{ crash = false, errors = 0.2 }`. |
+| `limits` | `true` | Roblox request limits. `0.1` leaves a tenth of the game-wide limits, as if other servers used the rest. `false` turns them off. |
+| `settle` | `60` | Virtual seconds between the last server closing and `check`. |
+
+| Fault | What happens |
+| --- | --- |
+| `crash` | The server disappears: no `PlayerRemoving`, no `BindToClose`. |
+| `shutdown` | Normal shutdown with `BindToClose`, killed after 30 seconds. |
+| `errors` | A request fails and changes nothing. |
+| `lostReplies` | A write is applied, but the server gets an error. |
+| `crashDuringSave` | The write is applied and the server dies before the reply. |
+| `lostMessages` | A MessagingService message never arrives. |
+| `slow` | A request takes up to 4 seconds longer. |
+
+`start`, `actions` and `check` run on a simulated server, so use the globals `game`, `task` and `require` inside them. A local captured at the top of the spec file belongs to the spec, not to a server. `world.model` is an empty table for your own bookkeeping in each scenario, and `world:Saved(store, key)` reads the stored value directly.
+
+A crash can always lose progress that was not saved yet. If your check counts every coin, turn `crash` and `crashDuringSave` off.
+
+Limits follow the Roblox documentation: request budgets for the whole game, 30 waiting requests per queue, 4 MB of writes and 25 MB of reads per key and minute, and the MemoryStore and MessagingService quotas. A waiting request is lost if its server dies. `GetRequestBudgetForRequestType` and `SetRateLimitForRequestType` work. Roblox does not document how bursts are counted, so a budget starts full and refills evenly. Per-partition limits and total storage are not simulated.
+
+Treat a failure as a lead: confirm it in Roblox before you report a bug in someone else's library.
+
 ## 3. Controlling the Roblox Sandbox
 
 ### Creating environments

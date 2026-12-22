@@ -399,6 +399,9 @@ return function(host, opts)
 
 	local function createExpect(actual, inverted)
 		local function check(pass, msg)
+			if (if pass then true else false) == inverted and opts.onExpectationFailed then
+				opts.onExpectationFailed(msg)
+			end
 			if inverted then
 				if pass then
 					error("Expected NOT: " .. msg, 3)
@@ -774,6 +777,7 @@ return function(host, opts)
 			fn = fn,
 			skip = opts2.skip == true,
 			only = opts2.only == true,
+			guardsItself = opts2.guardsItself == true,
 		})
 	end
 
@@ -1180,6 +1184,17 @@ return function(host, opts)
 			registerTest(name, fn, { only = true })
 		end,
 		prop = registerPropTest,
+		chaos = function(name, chaosOptions)
+			-- Every scenario gets its own time and memory limit, not the whole test.
+			registerTest(name, function()
+				opts.chaos.run(name, chaosOptions, function(fn)
+					if host.runGuarded then
+						return host.runGuarded(fn)
+					end
+					return pcall(fn)
+				end)
+			end, { guardsItself = true })
+		end,
 	}, {
 		__call = function(_, name, fn)
 			registerTest(name, fn)
@@ -1327,7 +1342,7 @@ return function(host, opts)
 						status = "fail"
 						errMsg = hookErr
 					else
-						local ok, err = runGuardedCall(tc.fn)
+						local ok, err = (if tc.guardsItself then pcall else runGuardedCall)(tc.fn)
 						if not ok then
 							status = "fail"
 							errMsg = tostring(err)

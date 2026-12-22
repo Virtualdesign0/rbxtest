@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `test.chaos`: runs server code on several simulated servers with shared DataStore, MemoryStore and MessagingService while servers crash, players hop and requests fail. Failures are shrunk, shown as a timeline and replayable by seed. Includes the documented request limits and finds `UpdateAsync` callbacks that ignore the old value.
+- Modules are compiled once per run, so `sandbox.reset()` and `sandbox.fromDefault()` are faster.
+
 ## 0.1.1
 
 - Direct execution on `.rbxl`, `.rbxlx`, `.rbxm`, and `.rbxmx` files without Rojo or script folders on disk, discovering `*.spec`, `*TestServer`, and `*.bench` `ModuleScript`s inside the DOM with `script` bound so `require(script.Parent.Module)` works unchanged.

@@ -467,6 +467,8 @@ fn print_diagnostic_block(d: &FailureDiagnostic) {
                 println!("     {}", clean_dl.green());
             } else if clean_dl.starts_with("+ ") {
                 println!("     {}", clean_dl.red());
+            } else if clean_dl.trim_start().starts_with("^ ") {
+                println!("     {}", clean_dl.red().bold());
             } else {
                 println!("     {}", clean_dl.dimmed());
             }
