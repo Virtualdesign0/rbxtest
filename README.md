@@ -12,7 +12,7 @@
 
 ### Prebuilt Binary (No Rust or Rokit Needed)
 
-Download the zip archive for your platform from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases) (for example `rbxtest-0.2.0-windows-x86_64.zip` on Windows or `rbxtest-0.2.0-macos-aarch64.zip` on Apple Silicon macOS) and extract `rbxtest.exe` or `rbxtest`.
+Download the zip archive for your platform from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases) (for example `rbxtest-0.3.0-windows-x86_64.zip` on Windows or `rbxtest-0.3.0-macos-aarch64.zip` on Apple Silicon macOS) and extract `rbxtest.exe` or `rbxtest`.
 
 You can run it directly against a saved Roblox Studio place file:
 
@@ -28,7 +28,7 @@ You can run it directly against a saved Roblox Studio place file:
 
 ```toml
 [tools]
-rbxtest = "Virtualdesign0/rbxtest@0.2.0"
+rbxtest = "Virtualdesign0/rbxtest@0.3.0"
 ```
 
 ### Cargo
@@ -50,7 +50,7 @@ The extension is installed separately from the CLI. Once installed, it automatic
 Install the `rbxtest` CLI first (via prebuilt binary, Rokit, or Cargo), then download `rbxtest-vscode-<version>.vsix` from [GitHub Releases](https://github.com/Virtualdesign0/rbxtest/releases):
 
 ```bash
-code --install-extension rbxtest-vscode-0.2.0.vsix
+code --install-extension rbxtest-vscode-0.3.0.vsix
 ```
 
 You can also open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) and pick `Extensions: Install from VSIX...`. See [`editors/vscode/README.md`](editors/vscode/README.md) for installing from a local clone on macOS, Linux, or Windows.
