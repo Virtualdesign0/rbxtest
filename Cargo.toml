@@ -12,7 +12,7 @@ categories = ["development-tools::testing", "command-line-utilities"]
 anyhow = "1"
 base64 = "0.13"
 clap = { version = "4", features = ["derive"] }
-crossterm = "0.28"
+crossterm = "0.29"
 mlua = { version = "0.12", features = ["luau", "serialize"] }
 notify = "8"
 owo-colors = "4"
