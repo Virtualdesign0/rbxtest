@@ -16,7 +16,7 @@ crossterm = "0.28"
 mlua = { version = "0.12", features = ["luau", "serialize"] }
 notify = "8"
 owo-colors = "4"
-ratatui = "0.29"
+ratatui = "0.30"
 rayon = "1"
 rbx_binary = "3"
 rbx_dom_weak = "4"
